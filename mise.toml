@@ -1,0 +1,21 @@
+# Blood itself is installed from https://github.com/anomalyco/blood and pinned by
+# `toolchain = "0.0.21"` in package.blood. These tasks keep the toolchain, the local
+# package store, and build output in predictable places.
+[env]
+BLOOD_DB = "{{config_root}}/.blood/store-main"
+
+[tasks.check]
+description = "Type-check every Cutline source file"
+run = "blood check"
+
+[tasks.lint]
+description = "Run the Blood linter"
+run = "blood lint main.blood fcm.blood geom.blood import_svg.blood import_dxf.blood project.blood usb.blood model.blood"
+
+[tasks.build]
+description = "Build the native Cutline binary for this machine"
+run = "mkdir -p target && blood build cutline.main -o target/cutline"
+
+[tasks.run]
+description = "Build and open Cutline (pass a .cutline file to open it)"
+run = "mkdir -p target && blood build cutline.main -o target/cutline && ./target/cutline"

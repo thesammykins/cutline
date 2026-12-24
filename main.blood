@@ -1,0 +1,894 @@
+/// Cutline: an open, local-first design studio for Brother ScanNCut cutters.
+namespace cutline
+
+const WIN_W: f32 = 1360.0
+const WIN_H: f32 = 860.0
+const STAGE_W: f32 = 980.0
+const STAGE_H: f32 = 760.0
+
+const T_SELECT: u8 = 0u8
+const T_RECT: u8 = 1u8
+const T_ELLIPSE: u8 = 2u8
+const T_POLYGON: u8 = 3u8
+const T_LINE: u8 = 4u8
+const T_FREE: u8 = 5u8
+
+@derive(Copy)
+enum Msg {
+    Tool(u8)
+    SetShapeTool(u8)
+    Pick(u64)
+    ToggleVisible(u64)
+    DeleteSelected
+    DuplicateSelected
+    Rotate90
+    FlipH
+    FlipV
+    ScaleBy(f32)
+    CenterSelected
+    Undo
+    Redo
+    Mat(u64)
+    ZoomBy(f32)
+    FitView
+    CanvasDown { x: f32, y: f32, clicks: u32 }
+    CanvasMove { x: f32, y: f32 }
+    CanvasUp { x: f32, y: f32 }
+    CanvasCancel
+    CanvasWheel { x: f32, y: f32, dy: f32 }
+    Nudge { dx: f32, dy: f32 }
+    ImportFile
+    OpenProject
+    SaveProject
+    ExportFcm
+    SendToCutter
+    RefreshDevice
+    NewProject
+}
+
+struct Snapshot {
+    shapes: Vec<Shape>
+    selected: Option<u64>
+}
+
+struct State {
+    shapes: Vec<Shape> = []
+    next_id: u64 = 1u64
+    selected: Option<u64> = Option<u64>.None
+    tool: u8 = T_SELECT
+    new_tool: u8 = TOOL_CUT
+    polygon_sides: u64 = 6u64
+    mat_index: u64 = 0u64
+    mat_w: f64 = 304.8
+    mat_h: f64 = 304.8
+    view_scale: f32 = 2.2
+    view_ox: f32 = 40.0
+    view_oy: f32 = 40.0
+    // 0 none, 1 moving a shape, 2 creating a shape, 5 freehand
+    gesture: u8 = 0u8
+    last_mm: Point = Point { x: 0.0, y: 0.0 }
+    start_mm: Point = Point { x: 0.0, y: 0.0 }
+    preview: Option<Shape> = Option<Shape>.None
+    free_pts: Vec<Point> = []
+    undo: Vec<Snapshot> = []
+    redo: Vec<Snapshot> = []
+    dirty: bool = false
+    project_path: str = ""
+    connected: bool = false
+    serial: str = ""
+    version: str = ""
+    status: str = "Ready"
+    device_message: str = ""
+    device_ok: bool = false
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn snapshot(s: State) -> Snapshot {
+    let copy: Vec<Shape> = []
+    for sh in s.shapes { copy.push(sh.clone()) }
+    Snapshot { shapes: copy, selected: s.selected }
+}
+
+fn push_undo(mut s: State) {
+    s.undo.push(snapshot(s))
+    if s.undo.len() > 64u64 {
+        let kept: Vec<Snapshot> = []
+        for i in 1..s.undo.len() { kept.push(s.undo[i].clone()) }
+        s.undo = move kept
+    }
+    s.redo.clear()
+}
+
+fn replace_shape(mut s: State, updated: Shape) {
+    for i in 0..s.shapes.len() {
+        if s.shapes[i].id == updated.id { s.shapes[i] = updated.clone(); return }
+    }
+}
+
+fn find_shape(s: State, id: u64) -> Option<u64> {
+    for i in 0..s.shapes.len() { if s.shapes[i].id == id { return Option<u64>.Some(i) } }
+    Option<u64>.None
+}
+
+fn selected_shape(s: State) -> Option<Shape> {
+    if s.selected is .Some(id) {
+        if find_shape(s, id) is .Some(i) { return Option<Shape>.Some(s.shapes[i].clone()) }
+    }
+    Option<Shape>.None
+}
+
+fn px_to_mm(s: State, x: f32, y: f32) -> Point {
+    Point { x: ((x - s.view_ox) / s.view_scale).to_f64(), y: ((y - s.view_oy) / s.view_scale).to_f64() }
+}
+
+fn mm_to_px_x(s: State, x_mm: f64) -> f32 { s.view_ox + (x_mm * s.view_scale.to_f64()).to_f32() }
+fn mm_to_px_y(s: State, y_mm: f64) -> f32 { s.view_oy + (y_mm * s.view_scale.to_f64()).to_f32() }
+
+fn fit_view(mut s: State) {
+    let sx = (STAGE_W - 72.0) / s.mat_w.to_f32()
+    let sy = (STAGE_H - 72.0) / s.mat_h.to_f32()
+    let sc = std.f32.min(sx, sy)
+    s.view_scale = std.num.clamp<f32>(sc, 0.4, 12.0)
+    let mw = (s.mat_w.to_f32()) * s.view_scale
+    let mh = (s.mat_h.to_f32()) * s.view_scale
+    s.view_ox = (STAGE_W - mw) * 0.5
+    s.view_oy = (STAGE_H - mh) * 0.5
+}
+
+fn fresh_state() -> State {
+    let s = State {}
+    fit_view(mut s)
+    s
+}
+
+fn hit_shape(s: State, p: Point) -> Option<u64> {
+    let tol = (7.0 / s.view_scale).to_f64()
+    let i = s.shapes.len()
+    while i > 0u64 {
+        i -= 1u64
+        let sh = s.shapes[i]
+        if !sh.visible { continue }
+        if shape_hit(sh, p, tol) { return Option<u64>.Some(sh.id) }
+    }
+    Option<u64>.None
+}
+
+fn make_preview(s: State, a: Point, b: Point) -> Option<Shape> {
+    if s.tool == T_RECT { return Option<Shape>.Some(make_rect(a, b, s.next_id)) }
+    if s.tool == T_ELLIPSE { return Option<Shape>.Some(make_ellipse(a, b, s.next_id)) }
+    if s.tool == T_POLYGON { return Option<Shape>.Some(make_polygon(a, b, s.polygon_sides, s.next_id)) }
+    if s.tool == T_LINE {
+        if Point.dist(a, b) < 0.2 { return Option<Shape>.None }
+        return Option<Shape>.Some(make_line(a, b, s.next_id))
+    }
+    Option<Shape>.None
+}
+
+fn delete_shape(mut s: State, id: u64) {
+    let kept: Vec<Shape> = []
+    for i in 0..s.shapes.len() { if s.shapes[i].id != id { kept.push(s.shapes[i].clone()) } }
+    s.shapes = move kept
+    if s.selected is .Some(sel) { if sel == id { s.selected = Option<u64>.None } }
+}
+
+fn commit_new_shape(mut s: State) {
+    if s.preview is .Some(sh) {
+        let candidate = sh.clone()
+        let b = shape_bounds(candidate)
+        let big_enough = (candidate.segs.len() > 1u64) || (b.width() > 0.6 && b.height() > 0.6) || (b.width() > 0.6 || b.height() > 0.6)
+        if big_enough && candidate.segs.len() > 0u64 {
+            push_undo(mut s)
+            let mut_sh = candidate
+            mut_sh.tool = s.new_tool
+            mut_sh.id = s.next_id
+            s.next_id += 1u64
+            s.selected = Option<u64>.Some(mut_sh.id)
+            s.shapes.push(move mut_sh)
+            s.dirty = true
+            s.status = "Shape added"
+        }
+    }
+    s.preview = Option<Shape>.None
+}
+
+fn duplicate_selected(mut s: State) {
+    if selected_shape(s) is .Some(sh) {
+        push_undo(mut s)
+        let nid = s.next_id
+        s.next_id += 1u64
+        let copy = translate_shape(clone_shape(sh, nid), 6.0, 6.0)
+        s.selected = Option<u64>.Some(nid)
+        s.shapes.push(copy)
+        s.dirty = true
+        s.status = "Duplicated"
+    }
+}
+
+fn transform_selected(mut s: State, kind: u8, amount: f64) {
+    if selected_shape(s) is .Some(sh) {
+        push_undo(mut s)
+        let b = shape_bounds(sh)
+        let c = b.center()
+        let updated = if kind == 0u8 { scale_shape(sh, amount, amount, c) }
+            else if kind == 1u8 { rotate_shape(sh, amount, c) }
+            else if kind == 2u8 { flip_shape(sh, true, c) }
+            else if kind == 3u8 { flip_shape(sh, false, c) }
+            else {
+                let target = Point { x: s.mat_w * 0.5, y: s.mat_h * 0.5 }
+                translate_shape(sh, target.x - c.x, target.y - c.y)
+            }
+        replace_shape(mut s, updated)
+        s.dirty = true
+    }
+}
+
+fn set_device(mut s: State) needs { UsbSys } {
+    let info = probe()
+    s.connected = info.connected
+    s.serial = info.serial
+    s.version = info.version
+    if info.connected {
+        s.status = "ScanNCut connected over USB"
+    } else {
+        s.status = "No ScanNCut found on USB"
+    }
+}
+
+// ---- file operations ----
+
+fn import_file(mut s: State) needs { std.sys.Fs, ui.desktop.Host } {
+    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: Option<str>.Some("Import a design")
+        allowed_extensions: ["svg", "dxf", "fcm", "cutline"].to_vec()
+    }) catch { _ => Option<Vec<str>>.None }
+    if picked is .None { return }
+    let paths = picked ?? []
+    if paths.len() == 0u64 { return }
+    let path = paths[0].clone()
+    if path.ends_with(".cutline") {
+        open_project_at(mut s, path)
+        return
+    }
+    if path.ends_with(".svg") {
+        let text = std.sys.Fs.read_text(path) catch { _ => { s.status = "Could not read the SVG file"; return } }
+        let imported = import_svg(text, s.next_id) catch {
+            ImportError.Empty => { s.status = "That SVG has no cut paths"; return }
+            ImportError.Malformed { message } => { s.status = "SVG error: ${message}"; return }
+            ImportError.Unsupported { message } => { s.status = "SVG error: ${message}"; return }
+        }
+        if imported.len() > 0u64 { push_undo(mut s) }
+        for sh in imported {
+            let nid = s.next_id
+            s.next_id += 1u64
+            let mut_sh = clone_shape(sh, nid)
+            s.selected = Option<u64>.Some(nid)
+            s.shapes.push(move mut_sh)
+        }
+        s.dirty = true
+        s.status = "Imported ${s.shapes.len()} paths from SVG"
+        return
+    }
+    if path.ends_with(".dxf") {
+        let text = std.sys.Fs.read_text(path) catch { _ => { s.status = "Could not read the DXF file"; return } }
+        let imported = import_dxf(text, s.next_id) catch {
+            ImportError.Empty => { s.status = "That DXF has no supported geometry"; return }
+            ImportError.Malformed { message } => { s.status = "DXF error: ${message}"; return }
+            ImportError.Unsupported { message } => { s.status = "DXF error: ${message}"; return }
+        }
+        if imported.len() > 0u64 { push_undo(mut s) }
+        for sh in imported {
+            let nid = s.next_id
+            s.next_id += 1u64
+            let mut_sh = clone_shape(sh, nid)
+            s.selected = Option<u64>.Some(nid)
+            s.shapes.push(move mut_sh)
+        }
+        s.dirty = true
+        s.status = "Imported ${s.shapes.len()} paths from DXF"
+        return
+    }
+    if path.ends_with(".fcm") || path.ends_with(".vcm") {
+        let bytes = std.sys.Fs.read(path) catch { _ => { s.status = "Could not read the FCM file"; return } }
+        let doc = parse(bytes) catch {
+            FcmError.Malformed { message } => { s.status = "FCM error: ${message}"; return }
+            FcmError.Unsupported { message } => { s.status = "FCM error: ${message}"; return }
+        }
+        let imported = to_shapes(doc, s.next_id)
+        if imported.len() > 0u64 { push_undo(mut s) }
+        for sh in imported {
+            let nid = s.next_id
+            s.next_id += 1u64
+            let mut_sh = clone_shape(sh, nid)
+            s.selected = Option<u64>.Some(nid)
+            s.shapes.push(move mut_sh)
+        }
+        s.dirty = true
+        s.status = "Imported ${s.shapes.len()} paths from FCM"
+        return
+    }
+    s.status = "Unsupported file type. Import SVG, DXF, FCM or .cutline."
+}
+
+fn open_project_at(mut s: State, path: str) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => { s.status = "Could not read the project file"; return } }
+    let data = decode_project(text) catch {
+        ProjectError.Malformed { message } => { s.status = "Project error: ${message}"; return }
+        ProjectError.Unsupported { message } => { s.status = "Project error: ${message}"; return }
+    }
+    push_undo(mut s)
+    s.shapes = move data.shapes
+    s.selected = Option<u64>.None
+    let max_id = 1u64
+    for sh in s.shapes { if sh.id >= max_id { max_id = sh.id + 1u64 } }
+    s.next_id = max_id
+    s.mat_w = data.mat_w
+    s.mat_h = data.mat_h
+    s.project_path = path.clone()
+    s.dirty = false
+    fit_view(mut s)
+    s.status = "Opened ${path}"
+}
+
+fn open_project_dialog(mut s: State) needs { std.sys.Fs, ui.desktop.Host } {
+    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: Option<str>.Some("Open a Cutline project")
+        allowed_extensions: ["cutline"].to_vec()
+    }) catch { _ => Option<Vec<str>>.None }
+    if picked is .Some(paths) {
+        if paths.len() > 0u64 { open_project_at(mut s, paths[0]) }
+    }
+}
+
+fn save_project(mut s: State, save_as: bool) needs { std.sys.Fs, ui.desktop.Host } {
+    let path = if !save_as && !s.project_path.is_empty() {
+        s.project_path.clone()
+    } else {
+        let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+            title: Option<str>.Some("Save Cutline project")
+            default_name: Option<str>.Some("design.cutline")
+            allowed_extensions: ["cutline"].to_vec()
+        }) catch { _ => Option<str>.None }
+        if picked is .Some(p) {
+            if p.ends_with(".cutline") { p.clone() } else { "${p}.cutline" }
+        } else { "" }
+    }
+    if path.is_empty() { return }
+    let text = encode_project(s.shapes, s.mat_w, s.mat_h)
+    let bytes = std.bytes.of_str(text)
+    std.sys.Fs.write(path, bytes) catch { _ => { s.status = "Could not write the project file"; return } }
+    s.project_path = path.clone()
+    s.dirty = false
+    s.status = "Saved $path"
+}
+
+fn export_fcm(mut s: State) needs { std.sys.Fs, ui.desktop.Host } {
+    if s.shapes.len() == 0u64 { s.status = "Add or import a design first"; return }
+    let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+        title: Option<str>.Some("Export FCM for ScanNCut")
+        default_name: Option<str>.Some("design.fcm")
+        allowed_extensions: ["fcm"].to_vec()
+    }) catch { _ => Option<str>.None }
+    if picked is .None { return }
+    let raw = picked ?? ""
+    let path = if raw.ends_with(".fcm") { raw.clone() } else { "${raw}.fcm" }
+    let doc = from_shapes(s.shapes, "Cutline design", s.mat_w, s.mat_h)
+    let bytes = encode(doc)
+    std.sys.Fs.write(path, bytes) catch { _ => { s.status = "Could not write the FCM file"; return } }
+    s.status = "Exported FCM to $path"
+}
+
+fn send_to_cutter(mut s: State) needs { UsbSys } {
+    if s.shapes.len() == 0u64 { s.status = "Add or import a design first"; return }
+    let doc = from_shapes(s.shapes, "Cutline design", s.mat_w, s.mat_h)
+    let bytes = encode(doc)
+    let result = send_fcm(bytes, "Cutline design")
+    s.device_ok = result.ok
+    s.device_message = result.message.clone()
+    s.status = result.message.clone()
+}
+
+// ---- input handling ----
+
+fn nudge_selected(mut s: State, dx: f64, dy: f64) {
+    if selected_shape(s) is .Some(sh) {
+        push_undo(mut s)
+        replace_shape(mut s, translate_shape(sh, dx, dy))
+        s.dirty = true
+    }
+}
+
+fn handle_canvas_down(mut s: State, x: f32, y: f32, clicks: u32) {
+    let p = px_to_mm(s, x, y)
+    s.start_mm = p
+    s.last_mm = p
+    if s.tool == T_SELECT {
+        if hit_shape(s, p) is .Some(id) {
+            s.selected = Option<u64>.Some(id)
+            s.gesture = 1u8
+        } else {
+            s.selected = Option<u64>.None
+            s.gesture = 0u8
+        }
+    } else if s.tool == T_FREE {
+        s.gesture = 5u8
+        s.free_pts.clear()
+        s.free_pts.push(p)
+        s.preview = Option<Shape>.None
+    } else {
+        s.gesture = 2u8
+        s.preview = make_preview(s, p, p)
+    }
+    let _ = clicks
+}
+
+fn handle_canvas_move(mut s: State, x: f32, y: f32) {
+    let p = px_to_mm(s, x, y)
+    if s.gesture == 1u8 {
+        if selected_shape(s) is .Some(sh) {
+            let dx = p.x - s.last_mm.x
+            let dy = p.y - s.last_mm.y
+            if dx != 0.0 || dy != 0.0 {
+                replace_shape(mut s, translate_shape(sh, dx, dy))
+                s.last_mm = p
+                s.dirty = true
+            }
+        }
+    } else if s.gesture == 2u8 {
+        s.preview = make_preview(s, s.start_mm, p)
+    } else if s.gesture == 5u8 {
+        if s.free_pts.len() == 0u64 || Point.dist(s.free_pts[s.free_pts.len() - 1u64], p) > (0.9 / s.view_scale.to_f64()) {
+            s.free_pts.push(p)
+            let pts: Vec<Point> = []
+            for q in s.free_pts { pts.push(q) }
+            let mut_sh = make_polyline(pts, false, s.next_id, s.new_tool)
+            mut_sh.name = "Freehand"
+            s.preview = Option<Shape>.Some(move mut_sh)
+        }
+    }
+}
+
+fn handle_canvas_up(mut s: State, x: f32, y: f32) {
+    let p = px_to_mm(s, x, y)
+    if s.gesture == 1u8 {
+        s.gesture = 0u8
+    } else if s.gesture == 2u8 {
+        s.preview = make_preview(s, s.start_mm, p)
+        commit_new_shape(mut s)
+        s.gesture = 0u8
+    } else if s.gesture == 5u8 {
+        if s.free_pts.len() >= 2u64 {
+            let pts: Vec<Point> = []
+            for q in s.free_pts { pts.push(q) }
+            let mut_sh = make_polyline(pts, false, s.next_id, s.new_tool)
+            mut_sh.name = "Freehand"
+            s.preview = Option<Shape>.Some(move mut_sh)
+            commit_new_shape(mut s)
+        } else {
+            s.preview = Option<Shape>.None
+        }
+        s.free_pts.clear()
+        s.gesture = 0u8
+    }
+}
+
+fn canvas_wheel(mut s: State, x: f32, y: f32, dy: f32) {
+    let old = s.view_scale
+    let factor = std.f32.pow(2.718281828, -dy * 0.0015)
+    let sc = clamp_f32(old * factor, 0.35, 16.0)
+    if sc != old {
+        let wx = (x - s.view_ox) / old
+        let wy = (y - s.view_oy) / old
+        s.view_scale = sc
+        s.view_ox = x - wx * sc
+        s.view_oy = y - wy * sc
+    }
+}
+
+fn undo(mut s: State) {
+    if s.undo.len() > 0u64 {
+        let prev = s.undo.pop() ?? Snapshot { shapes: [], selected: Option<u64>.None }
+        s.redo.push(snapshot(s))
+        s.shapes = move prev.shapes
+        s.selected = prev.selected
+        s.preview = Option<Shape>.None
+        s.gesture = 0u8
+        s.dirty = true
+        s.status = "Undo"
+    }
+}
+
+fn redo(mut s: State) {
+    if s.redo.len() > 0u64 {
+        let next = s.redo.pop() ?? Snapshot { shapes: [], selected: Option<u64>.None }
+        s.undo.push(snapshot(s))
+        s.shapes = move next.shapes
+        s.selected = next.selected
+        s.preview = Option<Shape>.None
+        s.gesture = 0u8
+        s.dirty = true
+        s.status = "Redo"
+    }
+}
+
+fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, ui.desktop.Host, UsbSys } {
+    match msg {
+        .Tool(t) => { s.tool = t; s.gesture = 0u8; s.preview = Option<Shape>.None; s.free_pts.clear() }
+        .SetShapeTool(t) => {
+            if selected_shape(s) is .Some(sh) {
+                push_undo(mut s)
+                let updated = Shape { id: sh.id, tool: t, name: sh.name.clone(), visible: sh.visible, closed: sh.closed, start: sh.start, segs: sh.segs.clone() }
+                replace_shape(mut s, updated)
+                s.dirty = true
+                s.status = "Tool set to ${tool_name(t)}"
+            }
+        }
+        .Pick(id) => { s.selected = Option<u64>.Some(id) }
+        .ToggleVisible(id) => {
+            if find_shape(s, id) is .Some(i) {
+                let sh = s.shapes[i]
+                push_undo(mut s)
+                let updated = Shape { id: sh.id, tool: sh.tool, name: sh.name.clone(), visible: !sh.visible, closed: sh.closed, start: sh.start, segs: sh.segs.clone() }
+                replace_shape(mut s, updated)
+                s.dirty = true
+            }
+        }
+        .DeleteSelected => {
+            if s.selected is .Some(id) {
+                push_undo(mut s)
+                delete_shape(mut s, id)
+                s.dirty = true
+                s.status = "Deleted"
+            }
+        }
+        .DuplicateSelected => duplicate_selected(mut s)
+        .Rotate90 => transform_selected(mut s, 1u8, 90.0)
+        .FlipH => transform_selected(mut s, 2u8, 0.0)
+        .FlipV => transform_selected(mut s, 3u8, 0.0)
+        .ScaleBy(f) => transform_selected(mut s, 0u8, f.to_f64())
+        .CenterSelected => transform_selected(mut s, 4u8, 0.0)
+        .Undo => undo(mut s)
+        .Redo => redo(mut s)
+        .Mat(i) => {
+            let mats = mat_presets()
+            if i < mats.len() {
+                s.mat_index = i
+                s.mat_w = mats[i].width
+                s.mat_h = mats[i].height
+                fit_view(mut s)
+                s.status = "Mat: ${mats[i].name}"
+            }
+        }
+        .ZoomBy(f) => {
+            let sc = clamp_f32(s.view_scale * f, 0.35, 16.0)
+            let cx = STAGE_W * 0.5; let cy = STAGE_H * 0.5
+            let wx = (cx - s.view_ox) / s.view_scale
+            let wy = (cy - s.view_oy) / s.view_scale
+            s.view_scale = sc
+            s.view_ox = cx - wx * sc
+            s.view_oy = cy - wy * sc
+        }
+        .FitView => fit_view(mut s)
+        .CanvasDown { x, y, clicks } => handle_canvas_down(mut s, x, y, clicks)
+        .CanvasMove { x, y } => handle_canvas_move(mut s, x, y)
+        .CanvasUp { x, y } => handle_canvas_up(mut s, x, y)
+        .CanvasCancel => { s.gesture = 0u8; s.preview = Option<Shape>.None; s.free_pts.clear() }
+        .CanvasWheel { x, y, dy } => canvas_wheel(mut s, x, y, dy)
+        .Nudge { dx, dy } => nudge_selected(mut s, dx.to_f64(), dy.to_f64())
+        .ImportFile => import_file(mut s)
+        .OpenProject => open_project_dialog(mut s)
+        .SaveProject => save_project(mut s, false)
+        .ExportFcm => export_fcm(mut s)
+        .SendToCutter => send_to_cutter(mut s)
+        .RefreshDevice => set_device(mut s)
+        .NewProject => {
+            if s.shapes.len() > 0u64 { push_undo(mut s) }
+            s.shapes.clear()
+            s.selected = Option<u64>.None
+            s.next_id = 1u64
+            s.project_path = ""
+            s.dirty = false
+            s.status = "New project"
+        }
+    }
+}
+
+// ---- painting ----
+
+fn tool_color(tool: u8, selected: bool) -> ui.Color {
+    if selected { return ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }
+    if tool == TOOL_DRAW { return ui.Color.srgb(92u8, 196u8, 255u8, 1.0) }
+    if tool == TOOL_SCORE { return ui.Color.srgb(255u8, 190u8, 80u8, 1.0) }
+    if tool == TOOL_EMBOSS { return ui.Color.srgb(186u8, 140u8, 255u8, 1.0) }
+    ui.Color.srgb(255u8, 112u8, 106u8, 1.0)
+}
+
+fn paint_shape(mut c: ui.canvas.Ctx, s: State, sh: Shape, selected: bool) {
+    let ink = tool_color(sh.tool, selected)
+    let w: f32 = if selected { 3.0 } else { 2.0 }
+    let st = ui.canvas.StrokeStyle { width: w, ink, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
+    let cur = sh.start
+    let mut_p0 = ui.canvas.Pt.new(mm_to_px_x(s, cur.x), mm_to_px_y(s, cur.y))
+    let start_px = mut_p0
+    for seg in sh.segs {
+        let end = match seg {
+            .Line { end } => end
+            .Cubic { end, .. } => end
+        }
+        let p1 = ui.canvas.Pt.new(mm_to_px_x(s, end.x), mm_to_px_y(s, end.y))
+        match seg {
+            .Line { .. } => c.line(mut_p0, p1, st)
+            .Cubic { c1, c2, .. } => c.cubic_bezier(
+                mut_p0,
+                ui.canvas.Pt.new(mm_to_px_x(s, c1.x), mm_to_px_y(s, c1.y)),
+                ui.canvas.Pt.new(mm_to_px_x(s, c2.x), mm_to_px_y(s, c2.y)),
+                p1,
+                st,
+            )
+        }
+        mut_p0 = p1
+    }
+    if sh.closed && sh.segs.len() > 0u64 {
+        let last = sh.segs[sh.segs.len() - 1u64].end()
+        if Point.dist(last, sh.start) > 0.001 { c.line(mut_p0, start_px, st) }
+    }
+}
+
+fn paint_stage(s: State, mut c: ui.canvas.Ctx) {
+    let grid = ui.Color.srgb(255u8, 255u8, 255u8, 0.055)
+    let border = ui.Color.srgb(255u8, 255u8, 255u8, 0.22)
+    let mat_fill = ui.Color.srgb(24u8, 28u8, 35u8, 1.0)
+    // Mat background (two triangles).
+    let x0 = mm_to_px_x(s, 0.0); let y0 = mm_to_px_y(s, 0.0)
+    let x1 = mm_to_px_x(s, s.mat_w); let y1 = mm_to_px_y(s, s.mat_h)
+    c.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), mat_fill, 0u32)
+    c.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), mat_fill, 0u32)
+    let gst = ui.canvas.StrokeStyle { width: 1.0, ink: grid, ..ui.canvas.StrokeStyle.plain(grid) }
+    let step = 20.0f64
+    let gx = step
+    while gx < s.mat_w {
+        c.line(ui.canvas.Pt.new(mm_to_px_x(s, gx), y0), ui.canvas.Pt.new(mm_to_px_x(s, gx), y1), gst)
+        gx += step
+    }
+    let gy = step
+    while gy < s.mat_h {
+        c.line(ui.canvas.Pt.new(x0, mm_to_px_y(s, gy)), ui.canvas.Pt.new(x1, mm_to_px_y(s, gy)), gst)
+        gy += step
+    }
+    let bst = ui.canvas.StrokeStyle { width: 1.5, ink: border, ..ui.canvas.StrokeStyle.plain(border) }
+    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), bst)
+    c.line(ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), bst)
+    c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), bst)
+    c.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), bst)
+    for sh in s.shapes {
+        if !sh.visible { continue }
+        let is_sel = s.selected is .Some(id) && id == sh.id
+        paint_shape(mut c, s, sh, is_sel)
+    }
+    if s.preview is .Some(prev) {
+        paint_shape(mut c, s, prev, true)
+    }
+}
+
+// ---- chrome ----
+
+fn small_style(mut v: ui.View<Msg>, size: f32, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_MEDIUM), color: .Some(color) })
+}
+
+fn tool_button(mut v: ui.View<Msg>, idx: u64, glyph: str, tip: str, active: bool, t: ui.Theme) {
+    let bg = if active { ui.Color.srgb(255u8, 88u8, 94u8, 1.0) } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.0) }
+    let hov = if active { bg } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.08) }
+    let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(hov), pressed_bg: .Some(hov), radius: 10.0 })
+    let txt = v.style(ui.Style { color: .Some(if active { ui.Color.srgb(255u8, 255u8, 255u8, 1.0) } else { t.text }), font: ui.Font.sized(10.0, ui.FACE_BOLD) })
+    v.col_ix(idx, ui.Box { w: .Fill, h: .Fixed(44.0), style: st, align: .Center, justify: .Center }) { mut v =>
+        v.text("g", glyph, txt)
+        v.on_click(.Tool(idx.to_u8()))
+        let _ = tip
+    }
+}
+
+fn tool_glyph(i: u64) -> str {
+    if i == 0u64 { "SEL" } else if i == 1u64 { "RECT" } else if i == 2u64 { "OVAL" } else if i == 3u64 { "POLY" } else if i == 4u64 { "LINE" } else { "PEN" }
+}
+
+fn draw_top(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let bar = v.style(ui.Style { bg: .Some(ui.Color.srgb(17u8, 20u8, 25u8, 1.0)), pad: ui.Insets.xy(18.0, 10.0), border_w: 0.0 })
+    v.row("top", ui.Box { h: .Fixed(56.0), style: bar, align: .Center, gap: 8.0 }) { mut v =>
+        v.text("brand", "CUTLINE", v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_BOLD), color: .Some(ui.Color.srgb(255u8, 105u8, 108u8, 1.0)) }))
+        v.text("sub", "ScanNCut studio", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) }))
+        v.spacer("gap", .Fixed(18.0), .Fixed(1.0))
+        ui.kit.button(mut v, "new", "New", ui.kit.ButtonStyle { size: .Sm, radius: 8.0 }, .Dark, .NewProject)
+        ui.kit.button(mut v, "open", "Open", ui.kit.ButtonStyle { size: .Sm, radius: 8.0 }, .Dark, .OpenProject)
+        ui.kit.button(mut v, "import", "Import", ui.kit.ButtonStyle { size: .Sm, radius: 8.0 }, .Dark, .ImportFile)
+        ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { size: .Sm, radius: 8.0 }, .Dark, .SaveProject)
+        ui.kit.button(mut v, "fcm", "Export FCM", ui.kit.ButtonStyle { size: .Sm, radius: 8.0 }, .Dark, .ExportFcm)
+        v.space()
+        let dot_col = if s.connected { ui.Color.srgb(82u8, 214u8, 140u8, 1.0) } else { ui.Color.srgb(130u8, 138u8, 150u8, 1.0) }
+        let dot = v.style(ui.Style { radius: 4.0, bg: .Some(dot_col) })
+        v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+        let dev = if s.connected { "SDX1200 · USB · v${s.version}" } else { "No cutter" }
+        v.text("dev", dev, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if s.connected { t.text } else { t.muted }) }))
+        ui.kit.button(mut v, "refresh", "↻", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, .Dark, .RefreshDevice)
+        ui.kit.button(mut v, "send", "Send to cutter", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 8.0 }, .Dark, .SendToCutter)
+    }
+}
+
+fn draw_rail(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let rail = v.style(ui.Style { bg: .Some(ui.Color.srgb(14u8, 17u8, 21u8, 1.0)), pad: ui.Insets.xy(10.0, 12.0) })
+    let names: [str; 6] = ["Select", "Rectangle", "Ellipse", "Polygon", "Line", "Freehand"]
+    v.col("rail", ui.Box { w: .Fixed(68.0), h: .Fill, style: rail, gap: 8.0 }) { mut v =>
+        for i in 0..6u64 { tool_button(mut v, i, tool_glyph(i), names[i], s.tool == i.to_u8(), t) }
+        v.spacer("sp", .Fill, .Fixed(1.0))
+        let _ = s.new_tool
+    }
+}
+
+fn draw_right(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.srgb(15u8, 18u8, 22u8, 1.0)), pad: ui.Insets.all(14.0) })
+    let card = v.style(ui.Style { bg: .Some(ui.Color.srgb(22u8, 26u8, 33u8, 1.0)), radius: 10.0, pad: ui.Insets.all(10.0) })
+    let head = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_BOLD), color: .Some(t.muted) })
+    let body = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text) })
+    let meta = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+    v.col("right", ui.Box { w: .Fixed(296.0), h: .Fill, style: panel, gap: 8.0 }) { mut v =>
+        v.text("h-mat", "MAT", head)
+        v.col("mat_card", ui.Box { w: .Fill, style: card, gap: 2.0 }) { mut v =>
+            let mats = mat_presets()
+            for i in 0..mats.len() {
+                let active = i == s.mat_index
+                let col = if active { ui.Color.srgb(255u8, 112u8, 106u8, 1.0) } else { t.text }
+                let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 4.0), radius: 6.0, bg: .Some(if active { ui.Color.srgb(255u8, 88u8, 94u8, 0.16) } else { ui.Color.clear() }), hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06)), color: .Some(col) })
+                v.col_ix(i, ui.Box { w: .Fill, style: st }) { mut v =>
+                    v.text("m", mats[i].name, ui.StyleId.none())
+                    v.on_click(.Mat(i))
+                }
+            }
+        }
+        v.text("h-sel", "SELECTION", head)
+        v.col("sel_card", ui.Box { w: .Fill, style: card, gap: 6.0 }) { mut v =>
+            if selected_shape(s) is .Some(sh) {
+                let b = shape_bounds(sh)
+                v.text("name", "${sh.name} · ${tool_name(sh.tool)}", body)
+                v.text("dims", "${b.width()} × ${b.height()} mm", meta)
+                v.row("tools", ui.Box { gap: 6.0 }) { mut v =>
+                    ui.kit.button(mut v, "cut", "Cut", ui.kit.ButtonStyle { kind: if sh.tool == TOOL_CUT { .Primary } else { .Secondary }, size: .Sm, radius: 7.0 }, .Dark, .SetShapeTool(TOOL_CUT))
+                    ui.kit.button(mut v, "draw", "Draw", ui.kit.ButtonStyle { kind: if sh.tool == TOOL_DRAW { .Primary } else { .Secondary }, size: .Sm, radius: 7.0 }, .Dark, .SetShapeTool(TOOL_DRAW))
+                    ui.kit.button(mut v, "score", "Score", ui.kit.ButtonStyle { kind: if sh.tool == TOOL_SCORE { .Primary } else { .Secondary }, size: .Sm, radius: 7.0 }, .Dark, .SetShapeTool(TOOL_SCORE))
+                }
+                v.row("r1", ui.Box { gap: 6.0 }) { mut v =>
+                    ui.kit.button(mut v, "dup", "Duplicate", ui.kit.ButtonStyle { size: .Sm, radius: 7.0 }, .Dark, .DuplicateSelected)
+                    ui.kit.button(mut v, "del", "Delete", ui.kit.ButtonStyle { kind: .Danger, size: .Sm, radius: 7.0 }, .Dark, .DeleteSelected)
+                }
+                v.row("r2", ui.Box { gap: 6.0 }) { mut v =>
+                    ui.kit.button(mut v, "rot", "Rotate 90°", ui.kit.ButtonStyle { size: .Sm, radius: 7.0 }, .Dark, .Rotate90)
+                    ui.kit.button(mut v, "fh", "Flip H", ui.kit.ButtonStyle { size: .Sm, radius: 7.0 }, .Dark, .FlipH)
+                    ui.kit.button(mut v, "fv", "Flip V", ui.kit.ButtonStyle { size: .Sm, radius: 7.0 }, .Dark, .FlipV)
+                }
+                v.row("r3", ui.Box { gap: 6.0 }) { mut v =>
+                    ui.kit.button(mut v, "sm", "− 10%", ui.kit.ButtonStyle { size: .Sm, radius: 7.0 }, .Dark, .ScaleBy(0.9))
+                    ui.kit.button(mut v, "lg", "+ 10%", ui.kit.ButtonStyle { size: .Sm, radius: 7.0 }, .Dark, .ScaleBy(1.1))
+                    ui.kit.button(mut v, "ctr", "Centre", ui.kit.ButtonStyle { size: .Sm, radius: 7.0 }, .Dark, .CenterSelected)
+                }
+            } else {
+                v.text("none", "Nothing selected", meta)
+            }
+        }
+        v.text("h-dev", "CUTTER", head)
+        v.col("dev_card", ui.Box { w: .Fill, style: card, gap: 4.0 }) { mut v =>
+            if s.connected {
+                v.text("devname", "Brother ScanNCut SDX1200", body)
+                v.text("devmeta", "USB · firmware ${s.version} · connected", meta)
+            } else {
+                v.text("devnone", "No cutter detected", body)
+            }
+            if !s.device_message.is_empty() {
+                let mc = if s.device_ok { ui.Color.srgb(120u8, 220u8, 160u8, 1.0) } else { ui.Color.srgb(255u8, 170u8, 110u8, 1.0) }
+                v.text("devmsg", s.device_message, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(mc) }))
+            }
+        }
+        v.row("layers_head", ui.Box { align: .Center }) { mut v =>
+            v.text("h-layers", "LAYERS", head)
+            v.space()
+            v.text("count", "${s.shapes.len()}", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(t.muted) }))
+        }
+        v.scroll("layers", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }) { mut v =>
+            if s.shapes.len() == 0u64 {
+                v.text("empty", "Draw a shape, or import SVG, DXF or FCM.", meta)
+            }
+            for i in 0..s.shapes.len() {
+                let sh = s.shapes[i]
+                let sel = s.selected is .Some(id) && id == sh.id
+                let bg = if sel { ui.Color.srgb(255u8, 88u8, 94u8, 0.15) } else { ui.Color.clear() }
+                let rowst = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06)), radius: 7.0, pad: ui.Insets.xy(8.0, 6.0) })
+                v.row_ix(i, ui.Box { w: .Fill, align: .Center, gap: 6.0, style: rowst }) { mut v =>
+                    v.on_click(.Pick(sh.id))
+                    let dc = v.style(ui.Style { radius: 3.0, bg: .Some(tool_color(sh.tool, false)) })
+                    v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dc })
+                    let label = if sh.visible { sh.name.clone() } else { "(${sh.name})" }
+                    v.text("n", label, v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(if sh.visible { t.text } else { t.muted }) }))
+                    v.space()
+                    let eyest = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(t.muted), pad: ui.Insets.xy(4.0, 2.0) })
+                    v.col("eye", ui.Box { style: eyest }) { mut v =>
+                        v.text("e", if sh.visible { "◉" } else { "○" }, ui.StyleId.none())
+                        v.on_click(.ToggleVisible(sh.id))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_status(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 4.0), color: .Some(t.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+    v.row("status", ui.Box { h: .Fixed(24.0), align: .Center, gap: 10.0 }) { mut v =>
+        v.text("msg", s.status, st)
+        v.space()
+        let dirty = if s.dirty { "Unsaved changes" } else { "Saved" }
+        v.text("dirty", dirty, st)
+        v.text("zoom", "${(s.view_scale * 100.0).to_u64()}%  ·  scroll to zoom", st)
+    }
+}
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(11u8, 13u8, 17u8, 1.0)) })
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true }, .Undo)
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .Redo)
+        v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .SaveProject)
+        draw_top(s, mut v, t)
+        v.row("body", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+            draw_rail(s, mut v, t)
+            let stagecol = v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 12.0, top: 12.0, bottom: 4.0 } })
+            v.col("stagecol", ui.Box { w: .Fixed(1004.0), h: .Fill, style: stagecol, gap: 4.0 }) { mut v =>
+                let stage_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(16u8, 19u8, 24u8, 1.0)), radius: 14.0, clip_children: true })
+                v.canvas_styled("stage", ui.Size { w: STAGE_W, h: STAGE_H }, stage_style) { mut c, _ => paint_stage(s, mut c) }
+                v.on_input(|move e| -> ui.Reply<Msg> {
+                    match e.kind {
+                        .Down { button: .Left, clicks } => .Send(.CanvasDown { x: e.x, y: e.y, clicks })
+                        .Move => .Send(.CanvasMove { x: e.x, y: e.y })
+                        .Up { button: .Left } => .Send(.CanvasUp { x: e.x, y: e.y })
+                        .Cancel => .Send(.CanvasCancel)
+                        .Wheel { dy, .. } => .Send(.CanvasWheel { x: e.x, y: e.y, dy })
+                        .Key { key: .Delete, repeat } if !repeat => .Send(.DeleteSelected)
+                        .Key { key: .Backspace, repeat } if !repeat => .Send(.DeleteSelected)
+                        .Key { key: .Escape, repeat } if !repeat => .Send(.CanvasCancel)
+                        .Key { key: .Enter, repeat } if !repeat => .Send(.CanvasCancel)
+                        .Key { key: .Left, repeat } if !repeat => .Send(.Nudge { dx: -1.0, dy: 0.0 })
+                        .Key { key: .Right, repeat } if !repeat => .Send(.Nudge { dx: 1.0, dy: 0.0 })
+                        .Key { key: .Up, repeat } if !repeat => .Send(.Nudge { dx: 0.0, dy: -1.0 })
+                        .Key { key: .Down, repeat } if !repeat => .Send(.Nudge { dx: 0.0, dy: 1.0 })
+                        _ => .Pass
+                    }
+                })
+                draw_status(s, mut v, t)
+            }
+            draw_right(s, mut v, t)
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.Clock.Live,
+        ui.WindowHost,
+        ui.desktop.DesktopSys,
+        UsbSys,
+    } {
+        provide { ui.desktop.Host.Live } {
+            let args = std.os.args()
+            let state = fresh_state()
+            if UsbSys.probe() == 1i32 { set_device(mut state) }
+            if args.len() > 0u64 && !args[0].starts_with("--") { open_project_at(mut state, args[0]) }
+            ui.run("Cutline", WIN_W, WIN_H, move state, draw, |mut s, move msg, move cmds| -> ui.Cmds<Msg> {
+                apply_msg(mut s, move msg)
+                move cmds
+            })
+        }
+    }
+}

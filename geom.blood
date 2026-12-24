@@ -1,0 +1,282 @@
+/// Geometry helpers for Cutline shapes, in millimetres.
+namespace cutline
+
+@derive(Copy, Show)
+pub struct Bounds {
+    pub min_x: f64
+    pub min_y: f64
+    pub max_x: f64
+    pub max_y: f64
+}
+
+pub fn Bounds.width(b: Bounds) -> f64 { b.max_x - b.min_x }
+pub fn Bounds.height(b: Bounds) -> f64 { b.max_y - b.min_y }
+pub fn Bounds.cx(b: Bounds) -> f64 { (b.min_x + b.max_x) * 0.5 }
+pub fn Bounds.cy(b: Bounds) -> f64 { (b.min_y + b.max_y) * 0.5 }
+pub fn Bounds.center(b: Bounds) -> Point { Point { x: b.cx(), y: b.cy() } }
+
+pub fn Bounds.empty() -> Bounds {
+    Bounds { min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 }
+}
+
+fn grow_min_max(p: Point, mut b: Bounds) {
+    if p.x < b.min_x { b.min_x = p.x }
+    if p.x > b.max_x { b.max_x = p.x }
+    if p.y < b.min_y { b.min_y = p.y }
+    if p.y > b.max_y { b.max_y = p.y }
+}
+
+pub fn shape_bounds(s: Shape) -> Bounds {
+    let b = Bounds { min_x: s.start.x, min_y: s.start.y, max_x: s.start.x, max_y: s.start.y }
+    for seg in s.segs {
+        match seg {
+            .Line { end } => grow_min_max(end, mut b)
+            .Cubic { c1, c2, end } => {
+                grow_min_max(c1, mut b)
+                grow_min_max(c2, mut b)
+                grow_min_max(end, mut b)
+            }
+        }
+    }
+    b
+}
+
+pub fn shapes_bounds(shapes: [Shape]) -> Bounds {
+    let any = false
+    let b = Bounds.empty()
+    for s in shapes {
+        if !s.visible || s.segs.len() == 0u64 { continue }
+        let sb = shape_bounds(s)
+        if !any {
+            any = true
+            b = sb
+        } else {
+            if sb.min_x < b.min_x { b.min_x = sb.min_x }
+            if sb.min_y < b.min_y { b.min_y = sb.min_y }
+            if sb.max_x > b.max_x { b.max_x = sb.max_x }
+            if sb.max_y > b.max_y { b.max_y = sb.max_y }
+        }
+    }
+    b
+}
+
+fn cubic_at(p0: Point, c1: Point, c2: Point, p3: Point, t: f64) -> Point {
+    let u = 1.0 - t
+    let a = u * u * u
+    let b = 3.0 * u * u * t
+    let c = 3.0 * u * t * t
+    let d = t * t * t
+    Point { x: a * p0.x + b * c1.x + c * c2.x + d * p3.x, y: a * p0.y + b * c1.y + c * c2.y + d * p3.y }
+}
+
+/// Flatten a shape into a polyline. Curves are sampled adaptively by chord length, capped at 48 pieces.
+pub fn shape_flatten(s: Shape, tolerance: f64) -> Vec<Point> {
+    let pts: Vec<Point> = []
+    pts.push(s.start)
+    let tol = std.f64.max(0.01, tolerance)
+    let cur = s.start
+    let mut_cur = cur
+    for seg in s.segs {
+        match seg {
+            .Line { end } => {
+                pts.push(end)
+                mut_cur = end
+            }
+            .Cubic { c1, c2, end } => {
+                let chord = Point.dist(mut_cur, end) + Point.dist(mut_cur, c1) + Point.dist(c1, c2) + Point.dist(c2, end)
+                let n_f = std.f64.sqrt(chord / tol) * 1.5
+                let n = std.num.clamp<u64>(n_f.to_u64(), 4u64, 48u64)
+                for k in 1..=n {
+                    let t = k.to_f64() / n.to_f64()
+                    pts.push(cubic_at(mut_cur, c1, c2, end, t))
+                }
+                mut_cur = end
+            }
+        }
+    }
+    if s.closed && pts.len() > 1u64 {
+        let d = Point.dist(pts[pts.len() - 1u64], pts[0])
+        if d > 0.0001 { pts.push(pts[0]) }
+    }
+    pts
+}
+
+fn dist_point_segment(p: Point, a: Point, b: Point) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if len2 <= 1e-18 { return Point.dist(p, a) }
+    let t = std.num.clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0)
+    Point.dist(p, Point { x: a.x + t * dx, y: a.y + t * dy })
+}
+
+pub fn shape_hit(s: Shape, p: Point, tolerance_mm: f64) -> bool {
+    let pts = shape_flatten(s, 0.25)
+    if s.closed && pts.len() > 1u64 && Point.dist(pts[pts.len() - 1u64], pts[0]) > 0.0001 {
+        if dist_point_segment(p, pts[pts.len() - 1u64], pts[0]) <= tolerance_mm { return true }
+    }
+    for i in 1..pts.len() {
+        if dist_point_segment(p, pts[i - 1u64], pts[i]) <= tolerance_mm { return true }
+    }
+    false
+}
+
+fn shape_segments_from_points(points: [Point], closed: bool, id: u64, tool: u8, name: str) -> Shape {
+    let clean: Vec<Point> = []
+    for p in points {
+        if clean.len() == 0u64 || Point.dist(clean[clean.len() - 1u64], p) > 0.0005 { clean.push(p) }
+    }
+    if clean.len() == 0u64 {
+        return Shape { id, tool, name: name.clone(), closed, start: Point { x: 0.0, y: 0.0 }, segs: [] }
+    }
+    let start = clean[0]
+    let segs: Vec<Segment> = []
+    for i in 1..clean.len() { segs.push(Segment.Line { end: clean[i] }) }
+    let c = closed
+    if c && clean.len() > 1u64 {
+        if Point.dist(clean[clean.len() - 1u64], start) <= 0.001 {
+            let _ = segs.pop() ?? Segment.Line { end: start }
+            c = true
+        } else {
+            segs.push(Segment.Line { end: start })
+        }
+    }
+    Shape { id, tool, name: name.clone(), closed: c, start, segs: move segs }
+}
+
+pub fn make_polyline(points: [Point], closed: bool, id: u64, tool: u8) -> Shape {
+    shape_segments_from_points(points, closed, id, tool, "Freehand")
+}
+
+pub fn make_line(a: Point, b: Point, id: u64) -> Shape {
+    Shape { id, tool: TOOL_CUT, name: "Line", closed: false, start: a, segs: [Segment.Line { end: b }].to_vec() }
+}
+
+pub fn make_rect(a: Point, b: Point, id: u64) -> Shape {
+    let x0 = std.f64.min(a.x, b.x); let x1 = std.f64.max(a.x, b.x)
+    let y0 = std.f64.min(a.y, b.y); let y1 = std.f64.max(a.y, b.y)
+    let pts: [Point] = [Point { x: x0, y: y0 }, Point { x: x1, y: y0 }, Point { x: x1, y: y1 }, Point { x: x0, y: y1 }]
+    let s = shape_segments_from_points(pts, true, id, TOOL_CUT, "Rectangle")
+    s.name = "Rectangle"
+    s
+}
+
+pub fn make_polygon(center: Point, edge: Point, sides: u64, id: u64) -> Shape {
+    let n = std.num.clamp<u64>(sides, 3u64, 64u64)
+    let r = Point.dist(center, edge)
+    let a0 = std.f64.atan2(edge.y - center.y, edge.x - center.x)
+    let pts: Vec<Point> = []
+    for i in 0..n {
+        let a = a0 + 6.283185307179586 * i.to_f64() / n.to_f64()
+        pts.push(Point { x: center.x + r * std.f64.cos(a), y: center.y + r * std.f64.sin(a) })
+    }
+    let s = shape_segments_from_points(pts, true, id, TOOL_CUT, "Polygon")
+    s.name = "Polygon"
+    s
+}
+
+pub fn make_ellipse(a: Point, b: Point, id: u64) -> Shape {
+    let cx = (a.x + b.x) * 0.5
+    let cy = (a.y + b.y) * 0.5
+    let rx = std.f64.abs(b.x - a.x) * 0.5
+    let ry = std.f64.abs(b.y - a.y) * 0.5
+    let k = 0.5522847498307936
+    let start = Point { x: cx + rx, y: cy }
+    let segs: Vec<Segment> = [
+        Segment.Cubic { c1: Point { x: cx + rx, y: cy + ry * k }, c2: Point { x: cx + rx * k, y: cy + ry }, end: Point { x: cx, y: cy + ry } },
+        Segment.Cubic { c1: Point { x: cx - rx * k, y: cy + ry }, c2: Point { x: cx - rx, y: cy + ry * k }, end: Point { x: cx - rx, y: cy } },
+        Segment.Cubic { c1: Point { x: cx - rx, y: cy - ry * k }, c2: Point { x: cx - rx * k, y: cy - ry }, end: Point { x: cx, y: cy - ry } },
+        Segment.Cubic { c1: Point { x: cx + rx * k, y: cy - ry }, c2: Point { x: cx + rx, y: cy - ry * k }, end: Point { x: cx + rx, y: cy } },
+    ].to_vec()
+    Shape { id, tool: TOOL_CUT, name: "Ellipse", closed: true, start, segs }
+}
+
+fn xf_point(p: Point, a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64) -> Point {
+    Point { x: a * p.x + c * p.y + tx, y: b * p.x + d * p.y + ty }
+}
+
+/// Apply an affine matrix x'=a*x+c*y+tx, y'=b*x+d*y+ty to every point and control point.
+pub fn affine_shape(s: Shape, a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64) -> Shape {
+    let start = xf_point(s.start, a, b, c, d, tx, ty)
+    let segs: Vec<Segment> = []
+    for seg in s.segs {
+        match seg {
+            .Line { end } => segs.push(Segment.Line { end: xf_point(end, a, b, c, d, tx, ty) })
+            .Cubic { c1, c2, end } => segs.push(Segment.Cubic {
+                c1: xf_point(c1, a, b, c, d, tx, ty)
+                c2: xf_point(c2, a, b, c, d, tx, ty)
+                end: xf_point(end, a, b, c, d, tx, ty)
+            })
+        }
+    }
+    Shape { id: s.id, tool: s.tool, name: s.name.clone(), visible: s.visible, closed: s.closed, start, segs }
+}
+
+pub fn translate_shape(s: Shape, dx: f64, dy: f64) -> Shape {
+    affine_shape(s, 1.0, 0.0, 0.0, 1.0, dx, dy)
+}
+
+pub fn scale_shape(s: Shape, sx: f64, sy: f64, origin: Point) -> Shape {
+    affine_shape(s, sx, 0.0, 0.0, sy, origin.x - sx * origin.x, origin.y - sy * origin.y)
+}
+
+pub fn rotate_shape(s: Shape, degrees: f64, origin: Point) -> Shape {
+    let r = degrees * 0.017453292519943295
+    let co = std.f64.cos(r); let si = std.f64.sin(r)
+    // x' = co*(x-ox) - si*(y-oy) + ox ; y' = si*(x-ox) + co*(y-oy) + oy
+    let tx = origin.x - co * origin.x + si * origin.y
+    let ty = origin.y - si * origin.x - co * origin.y
+    affine_shape(s, co, si, -si, co, tx, ty)
+}
+
+pub fn flip_shape(s: Shape, horizontal: bool, origin: Point) -> Shape {
+    if horizontal {
+        affine_shape(s, -1.0, 0.0, 0.0, 1.0, 2.0 * origin.x, 0.0)
+    } else {
+        affine_shape(s, 1.0, 0.0, 0.0, -1.0, 0.0, 2.0 * origin.y)
+    }
+}
+
+pub fn clone_shape(s: Shape, new_id: u64) -> Shape {
+    let segs: Vec<Segment> = []
+    for seg in s.segs { segs.push(seg) }
+    Shape { id: new_id, tool: s.tool, name: s.name.clone(), visible: s.visible, closed: s.closed, start: s.start, segs }
+}
+
+/// Ramer–Douglas–Peucker simplification. Iterative, so arbitrary input length is safe.
+pub fn simplify_rdp(points: [Point], epsilon: f64) -> Vec<Point> {
+    let n = points.len()
+    if n <= 2u64 || epsilon <= 0.0 { return vec_points(points) }
+    let keep = Vec.with_capacity<bool>(n)
+    for _ in 0..n { keep.push(false) }
+    keep[0] = true
+    keep[n - 1u64] = true
+    let stack: Vec<(u64, u64)> = []
+    stack.push((0u64, n - 1u64))
+    while stack.len() > 0u64 {
+        let range = stack.pop() ?? (0u64, 0u64)
+        let first = range.0; let last = range.1
+        if last <= first + 1u64 { continue }
+        let dmax = 0.0f64
+        let index = first
+        let mut_d = dmax; let mut_i = index
+        for i in first + 1u64..last {
+            let d = dist_point_segment(points[i], points[first], points[last])
+            if d > mut_d { mut_d = d; mut_i = i }
+        }
+        if mut_d > epsilon {
+            keep[mut_i] = true
+            stack.push((first, mut_i))
+            stack.push((mut_i, last))
+        }
+    }
+    let out: Vec<Point> = []
+    for i in 0..n { if keep[i] { out.push(points[i]) } }
+    out
+}
+
+fn vec_points(points: [Point]) -> Vec<Point> {
+    let out: Vec<Point> = []
+    for p in points { out.push(p) }
+    out
+}

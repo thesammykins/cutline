@@ -1,0 +1,128 @@
+/// ScanNCut USB transport service. The platform C shim only moves bytes; framing and
+/// response interpretation live here.
+namespace cutline
+
+pub extern service UsbSys {
+    fn probe() -> i32 = "cutline_usb_probe"
+    fn info(mut serial: [u8], mut version: [u8], mut spec: [u8], mut grade: [u8]) -> i32 = "cutline_usb_info"
+    fn open() -> i32 = "cutline_usb_open"
+    fn close() = "cutline_usb_close"
+    fn write(data: [u8]) -> i32 = "cutline_usb_write"
+    fn read(mut buf: [u8], timeout_ms: i32, mut out_len: u64) -> i32 = "cutline_usb_read"
+}
+
+pub struct DeviceInfo {
+    pub connected: bool
+    pub serial: str
+    pub version: str
+    pub spec: str
+    pub grade: str
+}
+
+pub struct TransferResult {
+    pub ok: bool
+    pub message: str
+    pub response: str
+}
+
+fn ascii_from(b: std.bytes.Bytes, n: u64) -> str {
+    let k = std.num.min<u64>(n, b.len())
+    let out = std.bytes.Bytes.with_capacity(k)
+    for i in 0..k {
+        let c = b.byte(i)
+        if c == 0u8 { break }
+        if c >= 32u8 && c < 127u8 { out.push_byte(c) }
+    }
+    out.into_str_lossy().trim().clone()
+}
+
+/// Probe the cutter and read its identification strings. Does not open a bulk session.
+pub fn probe() -> DeviceInfo needs { UsbSys } {
+    let serial = std.bytes.Bytes.zeroed(64u64)
+    let version = std.bytes.Bytes.zeroed(64u64)
+    let spec = std.bytes.Bytes.zeroed(64u64)
+    let grade = std.bytes.Bytes.zeroed(64u64)
+    let found = UsbSys.probe()
+    if found != 1 {
+        return DeviceInfo { connected: false, serial: "", version: "", spec: "", grade: "" }
+    }
+    let rc = UsbSys.info(mut serial.slice_mut(0u64, 64u64), mut version.slice_mut(0u64, 64u64), mut spec.slice_mut(0u64, 64u64), mut grade.slice_mut(0u64, 64u64))
+    if rc != 0 {
+        return DeviceInfo { connected: false, serial: "", version: "", spec: "", grade: "" }
+    }
+    DeviceInfo {
+        connected: true
+        serial: ascii_from(serial, 64u64)
+        version: ascii_from(version, 64u64)
+        spec: ascii_from(spec, 64u64)
+        grade: ascii_from(grade, 64u64)
+    }
+}
+
+/// Build the ASCII `PCSCAN EXECUTE` frame understood by the ScanNCut DX USB interface.
+pub fn build_fcm_frame(fcm: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(fcm.len() + 96u64)
+    b.push_str("PCSCAN EXECUTE FUNCTION=FCMDOWNLOAD SIZE=")
+    b.push_u64(fcm.len())
+    b.push_str(" DATA=")
+    b.push_bytes(fcm)
+    b.push_str(" FORMAT=RGB\r")
+    std.bytes.Bytes.into_vec(b)
+}
+
+fn contains(haystack: str, needle: str) -> bool { haystack.contains(needle) }
+
+/// Send one FCM file to the cutter's temporary receive buffer. This only transfers the design;
+/// the cutter still waits for the user to confirm the cut on its own screen.
+pub fn send_fcm(fcm: [u8], _name: str) -> TransferResult needs { UsbSys } {
+    if fcm.len() == 0u64 {
+        return TransferResult { ok: false, message: "There is no design to send.", response: "" }
+    }
+    if UsbSys.probe() != 1 {
+        return TransferResult { ok: false, message: "No ScanNCut was found. Connect it by USB and switch it on.", response: "" }
+    }
+    let orc = UsbSys.open()
+    if orc != 0 {
+        return TransferResult { ok: false, message: "The cutter was found but could not be opened (code ${orc}). Close CanvasWorkspace if it is running, then try again.", response: "" }
+    }
+    defer UsbSys.close()
+    let frame = build_fcm_frame(fcm)
+    let sent = UsbSys.write(frame)
+    if sent != frame.len().to_i32() {
+        return TransferResult { ok: false, message: "The USB write to the cutter failed (code ${sent}). Check the cable and try again.", response: "" }
+    }
+    let response = std.bytes.Bytes.with_capacity(4096u64)
+    let empty_reads = 0u64
+    let rbuf = std.bytes.Bytes.zeroed(2048u64)
+    for _ in 0..12u64 {
+        let got: u64 = 0u64
+        let rc = UsbSys.read(mut rbuf.slice_mut(0u64, 2048u64), 800i32, mut got)
+        if rc == 0 && got > 0u64 {
+            empty_reads = 0u64
+            for i in 0..got { response.push_byte(rbuf.byte(i)) }
+            if response.len() >= 4096u64 { break }
+        } else if rc == 0 {
+            empty_reads += 1u64
+            if empty_reads >= 4u64 { break }
+        } else {
+            break
+        }
+    }
+    let text = response.into_str_lossy()
+    if text.is_empty() {
+        return TransferResult {
+            ok: false
+            message: "The cutter accepted the USB request but sent no reply. Make sure it is switched on and showing its home screen, then press Send to cutter again."
+            response: ""
+        }
+    }
+    let rejected = contains(text, "NACK") || contains(text, "ERROR") || contains(text, "NOTACCEPT")
+    let accepted = contains(text, "COMPLETE") || contains(text, "ACK") || contains(text, "SUCCESS")
+    if rejected {
+        TransferResult { ok: false, message: "The cutter rejected the transfer. Check that the home screen is showing and that the design fits in machine memory.", response: text }
+    } else if accepted {
+        TransferResult { ok: true, message: "Sent to the cutter. On the machine touch Retrieve Data, then Computer, to open it.", response: text }
+    } else {
+        TransferResult { ok: false, message: "The cutter replied, but the transfer was not confirmed. Check its screen for a message.", response: text }
+    }
+}

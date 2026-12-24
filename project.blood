@@ -1,0 +1,93 @@
+/// Plain-text `.cutline` project persistence: geometry only, one shape per block.
+namespace cutline
+
+pub enum ProjectError {
+    Malformed { message: str }
+    Unsupported { message: str }
+}
+
+pub struct ProjectData {
+    pub shapes: Vec<Shape>
+    pub mat_w: f64
+    pub mat_h: f64
+}
+
+fn fmt_num(v: f64) -> str {
+    // Keep enough precision for FCM hundredths of a millimetre while avoiding scientific notation.
+    let scaled = std.f64.round(v * 1000.0) / 1000.0
+    "${scaled}"
+}
+
+fn parse_num(s: str) -> f64 fails { ProjectError } {
+    std.num.parse_f64(s) catch { std.Malformed { .. } => fail ProjectError.Malformed { message: "expected a number in the project file" } }
+}
+
+fn parse_u64(s: str) -> u64 fails { ProjectError } {
+    std.num.parse_u64(s) catch { std.Malformed { .. } => fail ProjectError.Malformed { message: "expected an integer in the project file" }, std.Overflow { .. } => fail ProjectError.Malformed { message: "integer out of range in the project file" } }
+}
+
+pub fn encode_project(shapes: [Shape], mat_w: f64, mat_h: f64) -> str {
+    let b = std.bytes.Bytes.with_capacity(4096u64)
+    b.push_str("CUTLINE 1\n")
+    b.push_str("MAT ${fmt_num(mat_w)} ${fmt_num(mat_h)}\n")
+    for s in shapes {
+        b.push_str("SHAPE ${s.id} ${s.tool} ${if s.visible { "1" } else { "0" }} ${if s.closed { "1" } else { "0" }} ${fmt_num(s.start.x)} ${fmt_num(s.start.y)} ${s.name.replace(" ", "_")}\n")
+        for seg in s.segs {
+            match seg {
+                .Line { end } => b.push_str("L ${fmt_num(end.x)} ${fmt_num(end.y)}\n")
+                .Cubic { c1, c2, end } => b.push_str("C ${fmt_num(c1.x)} ${fmt_num(c1.y)} ${fmt_num(c2.x)} ${fmt_num(c2.y)} ${fmt_num(end.x)} ${fmt_num(end.y)}\n")
+            }
+        }
+        b.push_str("END\n")
+    }
+    b.into_str_lossy()
+}
+
+pub fn decode_project(text: str) -> ProjectData fails { ProjectError } {
+    let lines = text.lines()
+    if lines.len() == 0u64 { fail ProjectError.Malformed { message: "empty project file" } }
+    let header = lines[0].trim().split(" ")
+    if header.len() < 2u64 || header[0] != "CUTLINE" { fail ProjectError.Malformed { message: "not a Cutline project" } }
+    if header[1] != "1" { fail ProjectError.Unsupported { message: "this project uses a newer Cutline format" } }
+    let mat_w = 304.8f64
+    let mat_h = 304.8f64
+    let shapes: Vec<Shape> = []
+    let cur = Shape { id: 1u64, name: "Shape", start: Point { x: 0.0, y: 0.0 }, segs: [] }
+    let have = false
+    for li in 1..lines.len() {
+        let line = lines[li].trim()
+        if line.is_empty() { continue }
+        let t = line.split(" ")
+        let key = t[0]
+        if key == "MAT" && t.len() >= 3u64 {
+            mat_w = parse_num(t[1])?
+            mat_h = parse_num(t[2])?
+        } else if key == "SHAPE" && t.len() >= 7u64 {
+            if have && cur.segs.len() > 0u64 { shapes.push(cur) }
+            cur = Shape {
+                id: parse_u64(t[1])?
+                tool: parse_u64(t[2])?.to_u8()
+                name: if t.len() >= 8u64 { t[7].replace("_", " ") } else { "Shape" }
+                visible: t[3] != "0"
+                closed: t[4] != "0"
+                start: Point { x: parse_num(t[5])?, y: parse_num(t[6])? }
+                segs: []
+            }
+            have = true
+        } else if key == "L" && t.len() >= 3u64 && have {
+            cur.segs.push(Segment.Line { end: Point { x: parse_num(t[1])?, y: parse_num(t[2])? } })
+        } else if key == "C" && t.len() >= 7u64 && have {
+            cur.segs.push(Segment.Cubic {
+                c1: Point { x: parse_num(t[1])?, y: parse_num(t[2])? }
+                c2: Point { x: parse_num(t[3])?, y: parse_num(t[4])? }
+                end: Point { x: parse_num(t[5])?, y: parse_num(t[6])? }
+            })
+        } else if key == "END" && have {
+            if cur.segs.len() > 0u64 { shapes.push(cur) }
+            cur = Shape { id: 1u64, name: "Shape", start: Point { x: 0.0, y: 0.0 }, segs: [] }
+            have = false
+        }
+    }
+    if have && cur.segs.len() > 0u64 { shapes.push(cur) }
+    ProjectData { shapes: move shapes, mat_w, mat_h }
+}

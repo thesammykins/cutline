@@ -1,0 +1,166 @@
+/// ASCII DXF importer for LINE, LWPOLYLINE, POLYLINE/VERTEX, CIRCLE, ARC and ELLIPSE.
+/// Geometry is converted from CAD coordinates (Y up) to mat coordinates (Y down) and
+/// placed with a 10 mm margin at the top-left.
+namespace cutline
+
+fn dxf_num(s: str) -> f64 {
+    std.num.parse_f64(s.trim()) catch { std.Malformed { .. } => 0.0 }
+}
+
+fn dxf_int(s: str) -> i64 {
+    std.num.parse_i64(s.trim()) catch { std.Malformed { .. } => 0i64, std.Overflow { .. } => 0i64 }
+}
+
+fn dxf_circle_points(cx: f64, cy: f64, rx: f64, ry: f64, a0_deg: f64, a1_deg: f64, full: bool) -> Vec<Point> {
+    let pts: Vec<Point> = []
+    let a0 = a0_deg * 0.017453292519943295
+    let a1 = a1_deg * 0.017453292519943295
+    let mut_sweep = a1 - a0
+    if full { mut_sweep = 6.283185307179586 }
+    if !full && mut_sweep <= 0.0 { mut_sweep += 6.283185307179586 }
+    let steps = std.num.clamp<u64>((std.f64.abs(mut_sweep) / 0.1308996938995747).to_u64() + 4u64, 6u64, 96u64)
+    for k in 0..=steps {
+        let a = a0 + mut_sweep * k.to_f64() / steps.to_f64()
+        pts.push(Point { x: cx + rx * std.f64.cos(a), y: cy + ry * std.f64.sin(a) })
+    }
+    pts
+}
+
+fn dxf_finish_segment(mut shapes: Vec<Shape>, pts: Vec<Point>, closed: bool, id: u64) -> u64 {
+    if pts.len() < 2u64 { return id }
+    let s = make_polyline(pts, closed, id, TOOL_CUT)
+    s.name = if closed { "DXF closed polyline" } else { "DXF line" }
+    shapes.push(move s)
+    id + 1u64
+}
+
+pub fn import_dxf(text: str, next_id: u64) -> Vec<Shape> fails { ImportError } {
+    let lines = text.lines()
+    let codes: Vec<i64> = []
+    let values: Vec<str> = []
+    // Keep only well-formed group-code/value pairs.
+    let k = 0u64
+    while k + 1u64 < lines.len() {
+        let c = dxf_int(lines[k])
+        codes.push(c)
+        values.push(lines[k + 1u64].trim().clone())
+        k += 2u64
+    }
+    let n = codes.len()
+    if n == 0u64 { fail ImportError.Empty }
+
+    // Detect drawing units from $INSUNITS (1=inches, 2=feet, 4=mm, 5=cm, 6=m). Default mm.
+    let unit = 1.0f64
+    let mut_unit = unit
+    for i in 0..n {
+        if codes[i] == 9i64 && values[i] == "$$INSUNITS" && i + 1u64 < n {
+            let u = dxf_int(values[i + 1u64])
+            if u == 1i64 { mut_unit = 25.4 }
+            else if u == 2i64 { mut_unit = 304.8 }
+            else if u == 5i64 { mut_unit = 10.0 }
+            else if u == 6i64 { mut_unit = 1000.0 }
+            else { mut_unit = 1.0 }
+        }
+    }
+
+    let shapes: Vec<Shape> = []
+    let id = next_id
+    let i = 0u64
+    let poly_active = false
+    let poly_closed = false
+    let poly_pts: Vec<Point> = []
+    while i < n {
+        if codes[i] != 0i64 { i += 1u64; continue }
+        let ent = values[i]
+        // Collect field pairs until the next group code 0.
+        let x1 = 0.0f64; let y1 = 0.0f64; let x2 = 0.0f64; let y2 = 0.0f64
+        let radius = 0.0f64; let a0 = 0.0f64; let a1 = 0.0f64
+        let flags = 0i64
+        let pts: Vec<Point> = []
+        i += 1u64
+        while i < n && codes[i] != 0i64 {
+            let c = codes[i]
+            let v = values[i]
+            if c == 10i64 { x1 = dxf_num(v); pts.push(Point { x: x1, y: 0.0 }) }
+            else if c == 20i64 {
+                y1 = dxf_num(v)
+                if pts.len() > 0u64 { pts[pts.len() - 1u64].y = y1 }
+            }
+            else if c == 11i64 { x2 = dxf_num(v) }
+            else if c == 21i64 { y2 = dxf_num(v) }
+            else if c == 40i64 { radius = dxf_num(v) }
+            else if c == 50i64 { a0 = dxf_num(v) }
+            else if c == 51i64 { a1 = dxf_num(v) }
+            else if c == 70i64 { flags = dxf_int(v) }
+            // Group code 42 is a bulge; straight segments are used for now.
+            i += 1u64
+        }
+        if ent == "LINE" {
+            let a = Point { x: x1 * mut_unit, y: y1 * mut_unit }
+            let b = Point { x: x2 * mut_unit, y: y2 * mut_unit }
+            let p: [Point] = [a, b]
+            id = dxf_finish_segment(mut shapes, p.to_vec(), false, id)
+        } else if ent == "LWPOLYLINE" {
+            let scaled: Vec<Point> = []
+            for p in pts { scaled.push(Point { x: p.x * mut_unit, y: p.y * mut_unit }) }
+            id = dxf_finish_segment(mut shapes, scaled, (flags & 1i64) == 1i64, id)
+        } else if ent == "CIRCLE" {
+            let r = radius * mut_unit
+            let cpts = dxf_circle_points(x1 * mut_unit, y1 * mut_unit, r, r, 0.0, 360.0, true)
+            id = dxf_finish_loop(mut shapes, cpts, id, "DXF circle")
+        } else if ent == "ARC" {
+            let r = radius * mut_unit
+            let apts = dxf_circle_points(x1 * mut_unit, y1 * mut_unit, r, r, a0, a1, false)
+            id = dxf_finish_segment(mut shapes, apts, false, id)
+        } else if ent == "ELLIPSE" {
+            // 10/20 = center, 11/21 = major axis endpoint relative to center, 40 = ratio.
+            let mx = x2 * mut_unit; let my = y2 * mut_unit
+            let rx_v = std.f64.hypot(mx, my)
+            let ry_v = rx_v * radius
+            let rot = std.f64.atan2(my, mx) * 57.29577951308232
+            let epts: Vec<Point> = []
+            for j in 0..=72u64 {
+                let a = 6.283185307179586 * j.to_f64() / 72.0
+                let ex = rx_v * std.f64.cos(a); let ey = ry_v * std.f64.sin(a)
+                let r = rot * 0.017453292519943295
+                epts.push(Point { x: x1 * mut_unit + ex * std.f64.cos(r) - ey * std.f64.sin(r), y: y1 * mut_unit + ex * std.f64.sin(r) + ey * std.f64.cos(r) })
+            }
+            id = dxf_finish_loop(mut shapes, epts, id, "DXF ellipse")
+        } else if ent == "POLYLINE" {
+            poly_active = true
+            poly_closed = (flags & 1i64) == 1i64
+            poly_pts.clear()
+        } else if ent == "VERTEX" && poly_active {
+            poly_pts.push(Point { x: x1 * mut_unit, y: y1 * mut_unit })
+        } else if ent == "SEQEND" && poly_active {
+            let copy: Vec<Point> = []
+            for p in poly_pts { copy.push(p) }
+            id = dxf_finish_segment(mut shapes, copy, poly_closed, id)
+            poly_active = false
+            poly_pts.clear()
+        }
+    }
+    if poly_active && poly_pts.len() >= 2u64 {
+        let copy: Vec<Point> = []
+        for p in poly_pts { copy.push(p) }
+        id = dxf_finish_segment(mut shapes, copy, poly_closed, id)
+    }
+    if shapes.len() == 0u64 { fail ImportError.Empty }
+    // Flip CAD Y-up into mat Y-down, then margin-normalize.
+    let flipped: Vec<Shape> = []
+    for s in shapes { flipped.push(affine_shape(s, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0)) }
+    let b = shapes_bounds(flipped)
+    let tx = 10.0 - b.min_x
+    let ty = 10.0 - b.min_y
+    let out: Vec<Shape> = []
+    for s in flipped { out.push(translate_shape(s, tx, ty)) }
+    out
+}
+
+fn dxf_finish_loop(mut shapes: Vec<Shape>, pts: Vec<Point>, id: u64, name: str) -> u64 {
+    if pts.len() < 2u64 { return id }
+    let s = make_polyline(pts, true, id, TOOL_CUT)
+    s.name = name.clone()
+    shapes.push(move s)
+    id + 1u64
+}

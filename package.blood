@@ -1,0 +1,30 @@
+/// Cutline: an open, local-first studio for Brother ScanNCut cutters, written in Blood.
+Package {
+    name: "cutline"
+    version: "0.1.0"
+    toolchain: "0.0.21"
+    entry: "cutline.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["cutline_usb_*"]
+        macos: Link {
+            c_sources: ["native/usb_mac.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            frameworks: ["IOKit", "CoreFoundation"]
+        }
+        linux: Link {
+            c_sources: ["native/usb_null.c"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+        }
+        windows: Link {
+            c_sources: ["native/usb_win.c"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-Wall", "-Wextra"]
+            libs: ["setupapi", "winusb"]
+        }
+    }
+}

@@ -1,0 +1,88 @@
+# Cutline
+
+An open, local-first design studio for Brother ScanNCut cutters, written in [Blood](https://github.com/anomalyco/blood).
+
+Cutline is a native macOS and Windows desktop app for drawing, importing and arranging cut paths, then exporting them as `.fcm` files for a ScanNCut SDX1200 (and compatible DX/CM machines). It is not affiliated with Brother Industries.
+
+![Cutline editing a project on a ScanNCut mat](docs/assets/cutline.png)
+
+## Status
+
+Cutline is a **v0.1 preview**. It is usable today for vector design and FCM export, but it does not yet cover everything CanvasWorkspace does. The honest list:
+
+| Area | v0.1 |
+|---|---|
+| Draw | Rectangle, ellipse, polygon, line and freehand paths on a 12×12, 12×24, A4, Letter or A3 mat |
+| Edit | Select, move, nudge, duplicate, delete, scale, rotate 90°, flip, centre, undo/redo, show/hide |
+| Import | SVG (paths, shapes, groups, transforms), ASCII DXF (lines, polylines, circles, arcs, ellipses), FCM/VCM, `.cutline` projects |
+| Export | FCM with a valid 88×88 thumbnail and machine-readable piece/outline data; `.cutline` project files |
+| Layers | Flat object list with visibility and selection |
+| Device | USB detection and identification of a connected ScanNCut (firmware and model info) |
+| Send to cutter | Experimental. The app builds and sends the `PCSCAN EXECUTE` transfer frame used by Brother's Windows app and reports the cutter's reply. A confirmed transfer from this Mac build is still open; see [USB notes](docs/USB.md) |
+| Not yet | Text, raster image tracing, SVG text, DXF bulges/splines, rhinestones, seam allowance, print-to-cut registration marks, pattern library, roll feeder, Wi-Fi transfer, CWPRJ import, arbitrary line patterns |
+
+The FCM reader/writer is checked against real files: parsing and re-encoding `line_cut_REFERENCE.fcm` from `svg2fcm` is byte-identical, and a newly built square FCM survives an encode → parse → shape round trip with exact millimetre coordinates.
+
+## Install and run
+
+Cutline builds with Blood **0.0.21** and its first-party `ui`, `ui.app`, `ui.desktop` and `image` packages. Follow Blood's [Get started](https://github.com/anomalyco/blood#get-started) instructions once (Xcode Command Line Tools on macOS 15+ Apple Silicon; Clang/LLVM, Visual Studio Build Tools and PowerShell 7 on Windows 10/11).
+
+Requires the repository's `mise.toml` tasks; `mise` is optional if you call `blood` directly.
+
+```sh
+mise run check      # type-check the Cutline sources
+mise run build      # -> target/cutline (target\cutline.exe on Windows)
+./target/cutline    # opens the app
+./target/cutline path/to/design.cutline
+```
+
+To call Blood directly, the package pins its toolchain in `package.blood`. On machines where Blood's package store sits beside a restricted home directory, point `BLOOD_DB` at the project store first (the `mise.toml` tasks do this):
+
+```sh
+export BLOOD_DB="$PWD/.blood/store-main"
+blood check
+blood build cutline.main -o target/cutline
+```
+
+On Windows the USB transport uses the in-box WinUSB API (`winusb.dll`) and needs no libusb or extra driver beyond Brother's normal WinUSB device interface.
+
+## Using Cutline
+
+- Choose a tool on the left rail, then drag on the mat. `SEL` selects and moves; `RECT`, `OVAL`, `POLY` and `LINE` drag out shapes; `PEN` draws freehand.
+- Scroll to zoom. With a shape selected, arrow keys nudge 1 mm and `Delete`/`Backspace` removes it.
+- New shapes default to **Cut**. Select a shape and use the Selection card to mark it Cut, Draw or Score; the canvas colour follows the tool.
+- `Import` accepts `.svg`, `.dxf`, `.fcm`, `.vcm` and `.cutline`. Imported designs are placed with a 10 mm margin on the current mat and can be moved or scaled into place.
+- `Export FCM` writes the file to save to a USB stick (machine: **Retrieve Data → USB**) or to the machine's memory.
+- `Send to cutter` exports an FCM in memory and tries the USB cable transfer. The cutter only receives the design; it never starts cutting from the computer.
+
+## How it is built
+
+Everything app-facing is Blood. The only C is a small platform shim for the USB device interface (`native/usb_mac.c`, `native/usb_win.c`, `native/usb_null.c`).
+
+| File | Role |
+|---|---|
+| `main.blood` | Window, editor state machine, canvas painting, panels, file dialogs |
+| `model.blood` | `Point`, `Segment`, `Shape`, tool constants and mat presets |
+| `geom.blood` | Bounds, curve flattening, hit testing, shape constructors and affine transforms |
+| `fcm.blood` | FCM/VCM parser and encoder, thumbnail generator, model ↔ FCM conversion |
+| `import_svg.blood` | Dependency-free SVG geometry importer |
+| `import_dxf.blood` | ASCII DXF importer |
+| `project.blood` | `.cutline` plain-text project format |
+| `usb.blood` | USB service, frame builder and response handling |
+| `native/` | IOKit (macOS) and WinUSB (Windows) transport shims |
+
+The FCM format implementation is ported from the MIT-licensed [open-fcm](https://github.com/markuryy/open-fcm) documentation and code by Markuryy, with credit also to justjanne's `fcmlib` and the [svg2fcm](https://github.com/Guernik/svg2fcm) samples used for verification.
+
+## Development checks
+
+```sh
+mise run check
+mise run lint
+mise run build
+```
+
+This repository intentionally has no test suite. Verification is done by running the built app and by round-tripping real FCM/SVG/DXF files. If you add functionality, exercise the real code path and record the command output or screenshot in the PR.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,53 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.21
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          mkdir -p dist
+          blood build cutline.main -o dist/cutline
+          chmod +x dist/cutline
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cutline-macos-arm64
+          path: dist/cutline
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.21
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.ps1 -OutFile install.ps1
+          pwsh -File install.ps1 -Version 0.0.21
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          blood build cutline.main -o dist\cutline.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cutline-windows-x86_64
+          path: dist/cutline.exe
+          if-no-files-found: error

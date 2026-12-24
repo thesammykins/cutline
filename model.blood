@@ -1,0 +1,84 @@
+/// Shared design model for Cutline. Geometry is stored in millimetres on the mat,
+/// with the origin at the mat's top-left corner and Y increasing down the page.
+namespace cutline
+
+@derive(Copy, Eq, Show)
+pub struct Point {
+    pub x: f64
+    pub y: f64
+}
+
+pub fn Point.new(x: f64, y: f64) -> Point { Point { x, y } }
+
+pub fn Point.add(a: Point, b: Point) -> Point { Point { x: a.x + b.x, y: a.y + b.y } }
+
+pub fn Point.sub(a: Point, b: Point) -> Point { Point { x: a.x - b.x, y: a.y - b.y } }
+
+pub fn Point.scale(p: Point, s: f64) -> Point { Point { x: p.x * s, y: p.y * s } }
+
+pub fn Point.dist(a: Point, b: Point) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+pub fn Point.mid(a: Point, b: Point) -> Point { Point { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 } }
+
+/// A path segment. `Line` ends at `end`; `Cubic` is a cubic Bezier with two controls and an end.
+@derive(Copy, Show)
+pub enum Segment {
+    Line { end: Point }
+    Cubic { c1: Point, c2: Point, end: Point }
+}
+
+pub fn Segment.end(s: Segment) -> Point {
+    match s {
+        .Line { end } => end
+        .Cubic { end, .. } => end
+    }
+}
+
+/// Tool numbers used by the editor and FCM export.
+pub const TOOL_CUT: u8 = 0u8
+pub const TOOL_DRAW: u8 = 1u8
+pub const TOOL_SCORE: u8 = 2u8
+pub const TOOL_EMBOSS: u8 = 3u8
+
+pub fn tool_name(tool: u8) -> str {
+    match tool {
+        TOOL_CUT => "Cut"
+        TOOL_DRAW => "Draw"
+        TOOL_SCORE => "Score"
+        TOOL_EMBOSS => "Emboss"
+        _ => "Cut"
+    }
+}
+
+/// One editable vector path on the mat.
+pub struct Shape {
+    pub id: u64
+    pub tool: u8 = TOOL_CUT
+    pub name: str
+    pub visible: bool = true
+    pub closed: bool = false
+    pub start: Point
+    pub segs: Vec<Segment>
+}
+
+/// A mat preset. Width and height are millimetres.
+@derive(Show)
+pub struct MatSize {
+    pub name: str
+    pub width: f64
+    pub height: f64
+}
+
+pub fn mat_presets() -> Vec<MatSize> {
+    let mats: Vec<MatSize> = []
+    mats.push(MatSize { name: "12 × 12 in mat", width: 304.8, height: 304.8 })
+    mats.push(MatSize { name: "12 × 24 in mat", width: 304.8, height: 609.6 })
+    mats.push(MatSize { name: "A4", width: 210.0, height: 297.0 })
+    mats.push(MatSize { name: "US Letter", width: 215.9, height: 279.4 })
+    mats.push(MatSize { name: "A3", width: 297.0, height: 420.0 })
+    mats
+}

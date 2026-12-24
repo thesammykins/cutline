@@ -1,0 +1,639 @@
+/// Dependency-free SVG importer for cut outlines.
+///
+/// Supports the SVG 1.1 geometry elements, path commands M/L/H/V/C/S/Q/T/A/Z, nested groups,
+/// and the matrix/translate/scale/rotate/skew transforms. Fills, colours, text and filters are
+/// intentionally ignored: Cutline imports line work, not pixels.
+namespace cutline
+
+pub enum ImportError {
+    Empty
+    Malformed { message: str }
+    Unsupported { message: str }
+}
+
+struct Attr { name: str, value: str }
+
+@derive(Copy)
+struct Xf { a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64 }
+
+fn Xf.id() -> Xf { Xf { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 } }
+
+fn xf_mul(p: Xf, q: Xf) -> Xf {
+    Xf {
+        a: p.a * q.a + p.c * q.b
+        b: p.b * q.a + p.d * q.b
+        c: p.a * q.c + p.c * q.d
+        d: p.b * q.c + p.d * q.d
+        tx: p.a * q.tx + p.c * q.ty + p.tx
+        ty: p.b * q.tx + p.d * q.ty + p.ty
+    }
+}
+
+fn xf_apply(x: Xf, px: f64, py: f64) -> Point {
+    Point { x: x.a * px + x.c * py + x.tx, y: x.b * px + x.d * py + x.ty }
+}
+
+fn is_space(c: u8) -> bool { c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 }
+
+fn attr_of(attrs: [Attr], name: str) -> Option<str> {
+    for a in attrs { if a.name == name { return Option<str>.Some(a.value.clone()) } }
+    Option<str>.None
+}
+
+fn parse_number_prefix(s: str, from_i: u64) -> (f64, u64, bool) {
+    let mut_i = from_i
+    let i = mut_i
+    let n = s.len()
+    while i < n && is_space(s.byte(i)) { i += 1u64 }
+    let start = i
+    if i < n && (s.byte(i) == 45u8 || s.byte(i) == 43u8) { i += 1u64 }
+    let digits = 0u64
+    while i < n && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 { i += 1u64; digits += 1u64 }
+    if i < n && s.byte(i) == 46u8 {
+        i += 1u64
+        while i < n && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 { i += 1u64; digits += 1u64 }
+    }
+    if digits == 0u64 { return (0.0, from_i, false) }
+    if i < n && (s.byte(i) == 101u8 || s.byte(i) == 69u8) {
+        let save = i
+        i += 1u64
+        if i < n && (s.byte(i) == 45u8 || s.byte(i) == 43u8) { i += 1u64 }
+        let exp_digits = 0u64
+        while i < n && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 { i += 1u64; exp_digits += 1u64 }
+        if exp_digits == 0u64 { i = save }
+    }
+    let piece = s[start..i]
+    let v = std.num.parse_f64(piece) catch { std.Malformed { .. } => 0.0 }
+    (v, i, true)
+}
+
+fn parse_len_mm(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t.is_empty() { return Option<f64>.None }
+    let (v, at, ok) = parse_number_prefix(t, 0u64)
+    if !ok { return Option<f64>.None }
+    let unit = t[at..].trim()
+    if unit == "mm" { Option<f64>.Some(v) }
+    else if unit == "cm" { Option<f64>.Some(v * 10.0) }
+    else if unit == "in" { Option<f64>.Some(v * 25.4) }
+    else if unit == "pt" { Option<f64>.Some(v * 25.4 / 72.0) }
+    else if unit == "pc" { Option<f64>.Some(v * 25.4 / 6.0) }
+    else if unit == "%" { Option<f64>.None }
+    else { Option<f64>.Some(v * 25.4 / 96.0) }
+}
+
+fn parse_len_px(s: str) -> Option<f64> {
+    let t = s.trim()
+    let (v, at, ok) = parse_number_prefix(t, 0u64)
+    if !ok { return Option<f64>.None }
+    let unit = t[at..].trim()
+    if unit == "mm" { Option<f64>.Some(v * 96.0 / 25.4) }
+    else if unit == "cm" { Option<f64>.Some(v * 960.0 / 25.4) }
+    else if unit == "in" { Option<f64>.Some(v * 96.0) }
+    else if unit == "pt" { Option<f64>.Some(v * 96.0 / 72.0) }
+    else if unit == "pc" { Option<f64>.Some(v * 16.0) }
+    else { Option<f64>.Some(v) }
+}
+
+// ---- XML tag scanning ----
+
+struct TagScan { text: str, pos: u64 }
+
+fn find_byte(s: str, from: u64, needle: u8) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == needle { return Option<u64>.Some(i) }
+        i += 1u64
+    }
+    Option<u64>.None
+}
+
+fn tag_name_end(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() {
+        let c = s.byte(i)
+        if is_space(c) || c == 47u8 || c == 62u8 { break }
+        i += 1u64
+    }
+    i
+}
+
+fn parse_attrs(s: str, from: u64, to: u64) -> Vec<Attr> {
+    let out: Vec<Attr> = []
+    let i = from
+    while i < to {
+        while i < to && (is_space(s.byte(i)) || s.byte(i) == 47u8) { i += 1u64 }
+        if i >= to { break }
+        let ns = i
+        while i < to && s.byte(i) != 61u8 && !is_space(s.byte(i)) { i += 1u64 }
+        let name = s[ns..i]
+        while i < to && is_space(s.byte(i)) { i += 1u64 }
+        if i >= to || s.byte(i) != 61u8 { continue }
+        i += 1u64
+        while i < to && is_space(s.byte(i)) { i += 1u64 }
+        if i >= to { break }
+        let quote = s.byte(i)
+        if quote != 34u8 && quote != 39u8 { continue }
+        i += 1u64
+        let vs = i
+        while i < to && s.byte(i) != quote { i += 1u64 }
+        let value = if i <= to { s[vs..i] } else { s[vs..to] }
+        if i < to { i += 1u64 }
+        if !name.is_empty() { out.push(Attr { name: name.clone(), value: value.clone() }) }
+    }
+    out
+}
+
+fn find_root_svg(text: str) -> Option<(u64, u64, u64, Vec<Attr>)> {
+    // Return (tag content start, content end, after '>' offset, attrs) for the first <svg>.
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        let lt = find_byte(text, i, 60u8) ?? n
+        if lt + 3u64 < n && text.byte(lt + 1u64) == 33u8 {
+            if lt + 3u64 < n && text.byte(lt + 2u64) == 45u8 && text.byte(lt + 3u64) == 45u8 {
+                let e = find_sub(text, lt + 4u64, "-->") ?? n
+                i = e
+            } else {
+                i = lt + 2u64
+            }
+            continue
+        }
+        if lt + 1u64 >= n { break }
+        let name_start = lt + 1u64
+        if text.byte(name_start) == 47u8 { i = lt + 2u64; continue }
+        let name_end = tag_name_end(text, name_start)
+        if name_end <= n && text[name_start..name_end] == "svg" {
+            let gt = find_tag_end(text, name_end) ?? n
+            let attrs = parse_attrs(text, name_end, gt)
+            return Option<(u64, u64, u64, Vec<Attr>)>.Some((name_end, gt, gt + 1u64, attrs))
+        }
+        i = lt + 2u64
+    }
+    Option<(u64, u64, u64, Vec<Attr>)>.None
+}
+
+fn find_sub(s: str, from: u64, needle: str) -> Option<u64> {
+    let nb = std.bytes.of_str(needle)
+    let nl = nb.len()
+    if nl == 0u64 || from + nl > s.len() { return Option<u64>.None }
+    let i = from
+    while i + nl <= s.len() {
+        let hit = true
+        for k in 0..nl { if s.byte(i + k) != nb[k] { hit = false; break } }
+        if hit { return Option<u64>.Some(i) }
+        i += 1u64
+    }
+    Option<u64>.None
+}
+
+fn find_tag_end(s: str, from: u64) -> Option<u64> {
+    let i = from
+    let n = s.len()
+    let quote = 0u8
+    let q = quote
+    while i < n {
+        let c = s.byte(i)
+        if q != 0u8 {
+            if c == q { q = 0u8 }
+        } else if c == 34u8 || c == 39u8 {
+            q = c
+        } else if c == 62u8 {
+            return Option<u64>.Some(i)
+        }
+        i += 1u64
+    }
+    Option<u64>.None
+}
+
+fn number_list(s: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let i = 0u64
+    while i < s.len() {
+        while i < s.len() && (is_space(s.byte(i)) || s.byte(i) == 44u8) { i += 1u64 }
+        if i >= s.len() { break }
+        let (v, ni, ok) = parse_number_prefix(s, i)
+        if !ok { break }
+        out.push(v)
+        i = ni
+    }
+    out
+}
+
+fn parse_transform(s: str) -> Xf {
+    let result = Xf.id()
+    let i = 0u64
+    while i < s.len() {
+        while i < s.len() && (is_space(s.byte(i)) || s.byte(i) == 44u8) { i += 1u64 }
+        let name_start = i
+        while i < s.len() && s.byte(i) != 40u8 { i += 1u64 }
+        if i >= s.len() { break }
+        let name = s[name_start..i].trim()
+        i += 1u64
+        let args_start = i
+        while i < s.len() && s.byte(i) != 41u8 { i += 1u64 }
+        let nums = number_list(s[args_start..i])
+        if i < s.len() { i += 1u64 }
+        let x = Xf.id()
+        if name == "matrix" && nums.len() >= 6u64 {
+            x.a = nums[0]; x.b = nums[1]; x.c = nums[2]; x.d = nums[3]; x.tx = nums[4]; x.ty = nums[5]
+        } else if name == "translate" && nums.len() >= 1u64 {
+            x.tx = nums[0]; x.ty = if nums.len() >= 2u64 { nums[1] } else { 0.0 }
+        } else if name == "scale" && nums.len() >= 1u64 {
+            x.a = nums[0]; x.d = if nums.len() >= 2u64 { nums[1] } else { nums[0] }
+        } else if name == "rotate" && nums.len() >= 1u64 {
+            let r = nums[0] * 0.017453292519943295
+            let co = std.f64.cos(r); let si = std.f64.sin(r)
+            let rot = Xf { a: co, b: si, c: -si, d: co, tx: 0.0, ty: 0.0 }
+            if nums.len() >= 3u64 {
+                let cx = nums[1]; let cy = nums[2]
+                result = xf_mul(result, xf_mul(Xf { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: cx, ty: cy }, xf_mul(rot, Xf { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: -cx, ty: -cy })))
+                continue
+            } else {
+                result = xf_mul(result, rot)
+                continue
+            }
+        } else if name == "skewX" && nums.len() >= 1u64 {
+            x.c = std.f64.tan(nums[0] * 0.017453292519943295)
+        } else if name == "skewY" && nums.len() >= 1u64 {
+            x.b = std.f64.tan(nums[0] * 0.017453292519943295)
+        }
+        result = xf_mul(result, x)
+    }
+    result
+}
+
+// ---- SVG path data ----
+
+struct SubPath {
+    start: Point
+    cur: Point
+    closed: bool
+    segs: Vec<Segment>
+}
+
+fn emit_subpaths(mut out: Vec<Shape>, subs: Vec<SubPath>, xf: Xf, next_id: u64) -> u64 {
+    let id = next_id
+    for sp in subs {
+        if sp.segs.len() == 0u64 { continue }
+        let start = xf_apply(xf, sp.start.x, sp.start.y)
+        let segs: Vec<Segment> = []
+        for seg in sp.segs {
+            match seg {
+                .Line { end } => {
+                    let e = xf_apply(xf, end.x, end.y)
+                    segs.push(Segment.Line { end: e })
+                }
+                .Cubic { c1, c2, end } => segs.push(Segment.Cubic {
+                    c1: xf_apply(xf, c1.x, c1.y)
+                    c2: xf_apply(xf, c2.x, c2.y)
+                    end: xf_apply(xf, end.x, end.y)
+                })
+            }
+        }
+        out.push(Shape { id, tool: TOOL_CUT, name: "SVG path", closed: sp.closed, start, segs: move segs })
+        id += 1u64
+    }
+    id
+}
+
+
+fn arc_to_points(x1: f64, y1: f64, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool, x2: f64, y2: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let rx = std.f64.abs(rx_in)
+    let ry = std.f64.abs(ry_in)
+    if rx < 1e-9 || ry < 1e-9 || (std.f64.abs(x1 - x2) < 1e-9 && std.f64.abs(y1 - y2) < 1e-9) {
+        out.push(Point { x: x2, y: y2 })
+        return out
+    }
+    let phi = rot_deg * 0.017453292519943295
+    let cp = std.f64.cos(phi); let sp = std.f64.sin(phi)
+    let dx = (x1 - x2) * 0.5; let dy = (y1 - y2) * 0.5
+    let x1p = cp * dx + sp * dy
+    let y1p = -sp * dx + cp * dy
+    let mut_rx = rx; let mut_ry = ry
+    let lam = (x1p * x1p) / (mut_rx * mut_rx) + (y1p * y1p) / (mut_ry * mut_ry)
+    if lam > 1.0 {
+        let s = std.f64.sqrt(lam)
+        mut_rx *= s; mut_ry *= s
+    }
+    let num = mut_rx * mut_rx * mut_ry * mut_ry - mut_rx * mut_rx * y1p * y1p - mut_ry * mut_ry * x1p * x1p
+    let den = mut_rx * mut_rx * y1p * y1p + mut_ry * mut_ry * x1p * x1p
+    let mut_co = if den <= 1e-18 { 0.0 } else { std.f64.sqrt(std.f64.max(0.0, num / den)) }
+    if large == sweep { mut_co = -mut_co }
+    let cxp = mut_co * mut_rx * y1p / mut_ry
+    let cyp = -mut_co * mut_ry * x1p / mut_rx
+    let cx = cp * cxp - sp * cyp + (x1 + x2) * 0.5
+    let cy = sp * cxp + cp * cyp + (y1 + y2) * 0.5
+    let ux = (x1p - cxp) / mut_rx; let uy = (y1p - cyp) / mut_ry
+    let vx = (-x1p - cxp) / mut_rx; let vy = (-y1p - cyp) / mut_ry
+    let theta1 = std.f64.atan2(uy, ux)
+    let mut_delta = std.f64.atan2(ux * vy - uy * vx, ux * vx + uy * vy)
+    if !sweep && mut_delta > 0.0 { mut_delta -= 6.283185307179586 }
+    if sweep && mut_delta < 0.0 { mut_delta += 6.283185307179586 }
+    let steps = std.num.clamp<u64>((std.f64.abs(mut_delta) / 0.39269908169872414).to_u64() + 2u64, 2u64, 64u64)
+    for k in 1..=steps {
+        let t = theta1 + mut_delta * k.to_f64() / steps.to_f64()
+        let ct = std.f64.cos(t); let st = std.f64.sin(t)
+        out.push(Point { x: cx + cp * mut_rx * ct - sp * mut_ry * st, y: cy + sp * mut_rx * ct + cp * mut_ry * st })
+    }
+    out
+}
+
+fn ensure_sub(mut cur: SubPath, x: f64, y: f64) {
+    let p = Point { x, y }
+    cur.start = p; cur.cur = p; cur.closed = false; cur.segs.clear()
+}
+
+fn parse_path(d: str, mut out: Vec<Shape>, xf: Xf, next_id: u64) -> u64 {
+    let subs: Vec<SubPath> = []
+    let cur = SubPath { start: Point { x: 0.0, y: 0.0 }, cur: Point { x: 0.0, y: 0.0 }, closed: false, segs: [] }
+    let have = false
+    let i = 0u64
+    let n = d.len()
+    let cmd = 0u8
+    let cx = 0.0f64; let cy = 0.0f64
+    let sx = 0.0f64; let sy = 0.0f64
+    let last_c2 = Point { x: 0.0, y: 0.0 }
+    let last_q = Point { x: 0.0, y: 0.0 }
+    let pwc = false
+    let pwq = false
+
+    while i < n {
+        while i < n && (is_space(d.byte(i)) || d.byte(i) == 44u8) { i += 1u64 }
+        if i >= n { break }
+        let b = d.byte(i)
+        if (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) {
+            cmd = b
+            i += 1u64
+            if b == 90u8 || b == 122u8 {
+                if have {
+                    if Point.dist(Point { x: cx, y: cy }, cur.start) > 1e-6 {
+                        cur.segs.push(Segment.Line { end: cur.start })
+                    }
+                    cur.closed = true
+                    cur.cur = cur.start
+                }
+                cx = sx; cy = sy
+                pwq = false; pwc = false
+                continue
+            }
+        }
+        let rel = cmd >= 97u8
+        let base_cmd = if rel { cmd - 32u8 } else { cmd }
+        let ox = if rel { cx } else { 0.0 }
+        let oy = if rel { cy } else { 0.0 }
+
+        if base_cmd == 77u8 {
+            let (x, ni, ok) = parse_number_prefix(d, i); i = ni
+            if !ok { break }
+            let (y, ni2, ok2) = parse_number_prefix(d, i); i = ni2
+            if !ok2 { break }
+            if have && cur.segs.len() > 0u64 { subs.push(cur) }
+            let p = Point { x: ox + x, y: oy + y }
+            cur = SubPath { start: p, cur: p, closed: false, segs: [] }
+            have = true
+            cx = p.x; cy = p.y; sx = p.x; sy = p.y
+            cmd = if rel { 108u8 } else { 76u8 }
+            pwc = false; pwq = false
+        } else if base_cmd == 76u8 {
+            let (x, ni, ok) = parse_number_prefix(d, i); i = ni
+            if !ok { break }
+            let (y, ni2, ok2) = parse_number_prefix(d, i); i = ni2
+            if !ok2 { break }
+            if !have { ensure_sub(mut cur, ox, oy); have = true; sx = ox; sy = oy }
+            let p = Point { x: ox + x, y: oy + y }
+            cur.segs.push(Segment.Line { end: p }); cur.cur = p
+            cx = p.x; cy = p.y
+            pwc = false; pwq = false
+        } else if base_cmd == 72u8 {
+            let (x, ni, ok) = parse_number_prefix(d, i); i = ni
+            if !ok { break }
+            if !have { ensure_sub(mut cur, ox, oy); have = true; sx = ox; sy = oy }
+            let p = Point { x: ox + x, y: cy }
+            cur.segs.push(Segment.Line { end: p }); cur.cur = p
+            cx = p.x
+            pwc = false; pwq = false
+        } else if base_cmd == 86u8 {
+            let (y, ni, ok) = parse_number_prefix(d, i); i = ni
+            if !ok { break }
+            if !have { ensure_sub(mut cur, ox, oy); have = true; sx = ox; sy = oy }
+            let p = Point { x: cx, y: oy + y }
+            cur.segs.push(Segment.Line { end: p }); cur.cur = p
+            cy = p.y
+            pwc = false; pwq = false
+        } else if base_cmd == 67u8 {
+            let (x1, n1, ok1) = parse_number_prefix(d, i); i = n1
+            let (y1, n2, ok2) = parse_number_prefix(d, i); i = n2
+            let (x2, n3, ok3) = parse_number_prefix(d, i); i = n3
+            let (y2, n4, ok4) = parse_number_prefix(d, i); i = n4
+            let (x, n5, ok5) = parse_number_prefix(d, i); i = n5
+            let (y, n6, ok6) = parse_number_prefix(d, i); i = n6
+            if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6) { break }
+            if !have { ensure_sub(mut cur, ox, oy); have = true; sx = ox; sy = oy }
+            let c1 = Point { x: ox + x1, y: oy + y1 }
+            let c2 = Point { x: ox + x2, y: oy + y2 }
+            let e = Point { x: ox + x, y: oy + y }
+            cur.segs.push(Segment.Cubic { c1, c2, end: e }); cur.cur = e
+            cx = e.x; cy = e.y; last_c2 = c2; pwc = true; pwq = false
+        } else if base_cmd == 83u8 {
+            let (x2, n1, ok1) = parse_number_prefix(d, i); i = n1
+            let (y2, n2, ok2) = parse_number_prefix(d, i); i = n2
+            let (x, n3, ok3) = parse_number_prefix(d, i); i = n3
+            let (y, n4, ok4) = parse_number_prefix(d, i); i = n4
+            if !(ok1 && ok2 && ok3 && ok4) { break }
+            if !have { ensure_sub(mut cur, ox, oy); have = true; sx = ox; sy = oy }
+            let c1 = if pwc { Point { x: 2.0 * cx - last_c2.x, y: 2.0 * cy - last_c2.y } } else { Point { x: cx, y: cy } }
+            let c2 = Point { x: ox + x2, y: oy + y2 }
+            let e = Point { x: ox + x, y: oy + y }
+            cur.segs.push(Segment.Cubic { c1, c2, end: e }); cur.cur = e
+            cx = e.x; cy = e.y; last_c2 = c2; pwc = true; pwq = false
+        } else if base_cmd == 81u8 {
+            let (x1, n1, ok1) = parse_number_prefix(d, i); i = n1
+            let (y1, n2, ok2) = parse_number_prefix(d, i); i = n2
+            let (x, n3, ok3) = parse_number_prefix(d, i); i = n3
+            let (y, n4, ok4) = parse_number_prefix(d, i); i = n4
+            if !(ok1 && ok2 && ok3 && ok4) { break }
+            if !have { ensure_sub(mut cur, ox, oy); have = true; sx = ox; sy = oy }
+            let q = Point { x: ox + x1, y: oy + y1 }
+            let e = Point { x: ox + x, y: oy + y }
+            let c1 = Point { x: cx + 2.0 * (q.x - cx) / 3.0, y: cy + 2.0 * (q.y - cy) / 3.0 }
+            let c2 = Point { x: e.x + 2.0 * (q.x - e.x) / 3.0, y: e.y + 2.0 * (q.y - e.y) / 3.0 }
+            cur.segs.push(Segment.Cubic { c1, c2, end: e }); cur.cur = e
+            cx = e.x; cy = e.y; last_q = q; pwq = true; pwc = false
+        } else if base_cmd == 84u8 {
+            let (x, n1, ok1) = parse_number_prefix(d, i); i = n1
+            let (y, n2, ok2) = parse_number_prefix(d, i); i = n2
+            if !(ok1 && ok2) { break }
+            if !have { ensure_sub(mut cur, ox, oy); have = true; sx = ox; sy = oy }
+            let q = if pwq { Point { x: 2.0 * cx - last_q.x, y: 2.0 * cy - last_q.y } } else { Point { x: cx, y: cy } }
+            let e = Point { x: ox + x, y: oy + y }
+            let c1 = Point { x: cx + 2.0 * (q.x - cx) / 3.0, y: cy + 2.0 * (q.y - cy) / 3.0 }
+            let c2 = Point { x: e.x + 2.0 * (q.x - e.x) / 3.0, y: e.y + 2.0 * (q.y - e.y) / 3.0 }
+            cur.segs.push(Segment.Cubic { c1, c2, end: e }); cur.cur = e
+            cx = e.x; cy = e.y; last_q = q; pwq = true; pwc = false
+        } else if base_cmd == 65u8 {
+            let (rx, n1, ok1) = parse_number_prefix(d, i); i = n1
+            let (ry, n2, ok2) = parse_number_prefix(d, i); i = n2
+            let (rot, n3, ok3) = parse_number_prefix(d, i); i = n3
+            let (f1, n4, ok4) = parse_number_prefix(d, i); i = n4
+            let (f2, n5, ok5) = parse_number_prefix(d, i); i = n5
+            let (x, n6, ok6) = parse_number_prefix(d, i); i = n6
+            let (y, n7, ok7) = parse_number_prefix(d, i); i = n7
+            if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) { break }
+            if !have { ensure_sub(mut cur, ox, oy); have = true; sx = ox; sy = oy }
+            let pts = arc_to_points(cx, cy, rx, ry, rot, f1 != 0.0, f2 != 0.0, ox + x, oy + y)
+            for p in pts { cur.segs.push(Segment.Line { end: p }); cur.cur = p }
+            cx = ox + x; cy = oy + y; pwc = false; pwq = false
+        } else {
+            let (_, ni, ok) = parse_number_prefix(d, i)
+            if ok { i = ni } else { break }
+        }
+    }
+    if have && cur.segs.len() > 0u64 { subs.push(cur) }
+    emit_subpaths(mut out, subs, xf, next_id)
+}
+
+// ---- primitives ----
+
+fn emit_primitive(mut out: Vec<Shape>, move sub: SubPath, xf: Xf, next_id: u64) -> u64 {
+    let subs: Vec<SubPath> = []
+    subs.push(sub)
+    emit_subpaths(mut out, subs, xf, next_id)
+}
+
+fn attr_num(attrs: [Attr], name: str) -> f64 {
+    if attr_of(attrs, name) is .Some(v) { parse_number_prefix(v, 0u64).0 } else { 0.0 }
+}
+
+fn primitive_shape(tag: str, attrs: [Attr], mut out: Vec<Shape>, xf: Xf, next_id: u64) -> u64 {
+    if tag == "rect" {
+        let x = attr_num(attrs, "x"); let y = attr_num(attrs, "y")
+        let w = attr_num(attrs, "width"); let h = attr_num(attrs, "height")
+        if w <= 0.0 || h <= 0.0 { return next_id }
+        let p0 = Point { x, y }
+        let segs: Vec<Segment> = [Segment.Line { end: Point { x: x + w, y } }, Segment.Line { end: Point { x: x + w, y: y + h } }, Segment.Line { end: Point { x, y: y + h } }, Segment.Line { end: p0 }].to_vec()
+        emit_primitive(mut out, SubPath { start: p0, cur: p0, closed: true, segs }, xf, next_id)
+    } else if tag == "circle" || tag == "ellipse" {
+        let cx = attr_num(attrs, "cx"); let cy = attr_num(attrs, "cy")
+        let rx = if tag == "circle" { attr_num(attrs, "r") } else { attr_num(attrs, "rx") }
+        let ry = if tag == "circle" { rx } else { attr_num(attrs, "ry") }
+        if rx <= 0.0 || ry <= 0.0 { return next_id }
+        let k = 0.5522847498307936
+        let p0 = Point { x: cx + rx, y: cy }
+        let segs: Vec<Segment> = [
+            Segment.Cubic { c1: Point { x: cx + rx, y: cy + ry * k }, c2: Point { x: cx + rx * k, y: cy + ry }, end: Point { x: cx, y: cy + ry } },
+            Segment.Cubic { c1: Point { x: cx - rx * k, y: cy + ry }, c2: Point { x: cx - rx, y: cy + ry * k }, end: Point { x: cx - rx, y: cy } },
+            Segment.Cubic { c1: Point { x: cx - rx, y: cy - ry * k }, c2: Point { x: cx - rx * k, y: cy - ry }, end: Point { x: cx, y: cy - ry } },
+            Segment.Cubic { c1: Point { x: cx + rx * k, y: cy - ry }, c2: Point { x: cx + rx, y: cy - ry * k }, end: p0 },
+        ].to_vec()
+        emit_primitive(mut out, SubPath { start: p0, cur: p0, closed: true, segs }, xf, next_id)
+    } else if tag == "line" {
+        let p0 = Point { x: attr_num(attrs, "x1"), y: attr_num(attrs, "y1") }
+        let p1 = Point { x: attr_num(attrs, "x2"), y: attr_num(attrs, "y2") }
+        let segs: Vec<Segment> = [Segment.Line { end: p1 }].to_vec()
+        emit_primitive(mut out, SubPath { start: p0, cur: p1, closed: false, segs }, xf, next_id)
+    } else if tag == "polyline" || tag == "polygon" {
+        let raw = attr_of(attrs, "points") ?? ""
+        let nums = number_list(raw)
+        let k = nums.len() / 2u64
+        if k < 2u64 { return next_id }
+        let p0 = Point { x: nums[0], y: nums[1] }
+        let segs: Vec<Segment> = []
+        for j in 1..k { segs.push(Segment.Line { end: Point { x: nums[j * 2u64], y: nums[j * 2u64 + 1u64] } }) }
+        let closed = tag == "polygon"
+        if closed { segs.push(Segment.Line { end: p0 }) }
+        emit_primitive(mut out, SubPath { start: p0, cur: p0, closed, segs }, xf, next_id)
+    } else {
+        next_id
+    }
+}
+
+/// Import an SVG document into cut paths, placed with a 10 mm margin at the mat's top-left.
+pub fn import_svg(text: str, next_id: u64) -> Vec<Shape> fails { ImportError } {
+    let root = find_root_svg(text) ?? fail ImportError.Malformed { message: "no <svg> root element" }
+    let root_attrs = root.3
+    let vb = attr_of(root_attrs, "viewBox") ?? ""
+    let vbn = number_list(vb)
+    let has_vb = vbn.len() >= 4u64 && vbn[2] > 0.0 && vbn[3] > 0.0
+    let w_attr = attr_of(root_attrs, "width") ?? ""
+    let h_attr = attr_of(root_attrs, "height") ?? ""
+    let w_mm_opt = parse_len_mm(w_attr)
+    let h_mm_opt = parse_len_mm(h_attr)
+    let w_px_opt = parse_len_px(w_attr)
+    let h_px_opt = parse_len_px(h_attr)
+    let px_mm = 25.4 / 96.0
+    let root_xf = if has_vb {
+        let vbw = vbn[2]; let vbh = vbn[3]
+        let target_w = if w_mm_opt is .Some(v) { v } else if w_px_opt is .Some(v) { v * px_mm } else { vbw * px_mm }
+        let target_h = if h_mm_opt is .Some(v) { v } else if h_px_opt is .Some(v) { v * px_mm } else { vbh * px_mm }
+        let par = attr_of(root_attrs, "preserveAspectRatio") ?? ""
+        if par == "none" {
+            let sx = target_w / vbw; let sy = target_h / vbh
+            Xf { a: sx, b: 0.0, c: 0.0, d: sy, tx: -vbn[0] * sx, ty: -vbn[1] * sy }
+        } else {
+            let s = std.f64.min(target_w / vbw, target_h / vbh)
+            let ox = (target_w - vbw * s) * 0.5
+            let oy = (target_h - vbh * s) * 0.5
+            Xf { a: s, b: 0.0, c: 0.0, d: s, tx: ox - vbn[0] * s, ty: oy - vbn[1] * s }
+        }
+    } else {
+        Xf { a: px_mm, b: 0.0, c: 0.0, d: px_mm, tx: 0.0, ty: 0.0 }
+    }
+
+    let shapes: Vec<Shape> = []
+    let groups: Vec<Xf> = []
+    let id = next_id
+    let i = root.2
+    let n = text.len()
+    while i < n {
+        let lt = find_byte(text, i, 60u8) ?? n
+        if lt + 1u64 >= n { break }
+        if text.byte(lt + 1u64) == 33u8 {
+            if lt + 3u64 < n && text.byte(lt + 2u64) == 45u8 && text.byte(lt + 3u64) == 45u8 {
+                i = (find_sub(text, lt + 4u64, "-->") ?? n)
+            } else { i = lt + 2u64 }
+            continue
+        }
+        if text.byte(lt + 1u64) == 63u8 {
+            i = (find_sub(text, lt + 2u64, "?>") ?? n)
+            continue
+        }
+        let closing = text.byte(lt + 1u64) == 47u8
+        let ns = if closing { lt + 2u64 } else { lt + 1u64 }
+        let ne = tag_name_end(text, ns)
+        let tag = text[ns..ne]
+        let gt = find_tag_end(text, ne) ?? n
+        let self_close = gt > ne && text.byte(gt - 1u64) == 47u8
+        let content_end = if self_close { gt - 1u64 } else { gt }
+        if closing {
+            if (tag == "g" || tag == "svg") && groups.len() > 0u64 { let _ = groups.pop() ?? Xf.id() }
+            i = gt + 1u64
+            continue
+        }
+        let attrs = parse_attrs(text, ne, content_end)
+        let hidden = (attr_of(attrs, "display") ?? "") == "none"
+        let local_xf = parse_transform(attr_of(attrs, "transform") ?? "")
+        let parent = if groups.len() > 0u64 { groups[groups.len() - 1u64] } else { Xf.id() }
+        let combined = xf_mul(parent, local_xf)
+        if tag == "g" || tag == "svg" {
+            if !self_close { groups.push(combined) }
+        } else if !hidden && tag == "path" {
+            let d = attr_of(attrs, "d") ?? ""
+            let world = xf_mul(root_xf, combined)
+            id = parse_path(d, mut shapes, world, id)
+        } else if !hidden {
+            let world = xf_mul(root_xf, combined)
+            id = primitive_shape(tag, attrs, mut shapes, world, id)
+        }
+        i = gt + 1u64
+    }
+    if shapes.len() == 0u64 { fail ImportError.Empty }
+    // Normalize into the mat with a 10 mm margin.
+    let b = shapes_bounds(shapes)
+    let tx = 10.0 - b.min_x
+    let ty = 10.0 - b.min_y
+    let placed: Vec<Shape> = []
+    for s in shapes { placed.push(translate_shape(s, tx, ty)) }
+    placed
+}
