@@ -25,7 +25,7 @@ pub struct TransferResult {
     pub response: str
 }
 
-fn ascii_from(b: std.bytes.Bytes, n: u64) -> str {
+priv fn ascii_from(b: std.bytes.Bytes, n: u64) -> str {
     let k = std.num.min<u64>(n, b.len())
     let out = std.bytes.Bytes.with_capacity(k)
     for i in 0..k {
@@ -70,7 +70,7 @@ pub fn build_fcm_frame(fcm: [u8]) -> Vec<u8> {
     std.bytes.Bytes.into_vec(b)
 }
 
-fn contains(haystack: str, needle: str) -> bool { haystack.contains(needle) }
+priv fn contains(haystack: str, needle: str) -> bool { haystack.contains(needle) }
 
 /// Send one FCM file to the cutter's temporary receive buffer. This only transfers the design;
 /// the cutter still waits for the user to confirm the cut on its own screen.

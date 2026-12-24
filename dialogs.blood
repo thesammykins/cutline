@@ -8,7 +8,7 @@ pub extern service DialogSys {
 
 const DIALOG_PATH_CAP: u64 = 4096u64
 
-fn ext_csv(exts: [str]) -> Vec<u8> {
+priv fn ext_csv(exts: [str]) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(64u64)
     let first = true
     for e in exts {
@@ -19,7 +19,7 @@ fn ext_csv(exts: [str]) -> Vec<u8> {
     std.bytes.Bytes.into_vec(b)
 }
 
-fn path_from(buf: std.bytes.Bytes) -> Option<str> {
+priv fn path_from(buf: std.bytes.Bytes) -> Option<str> {
     let n = 0u64
     while n < buf.len() && buf.byte(n) != 0u8 { n += 1u64 }
     if n == 0u64 { return Option<str>.None }

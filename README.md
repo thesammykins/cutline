@@ -25,7 +25,7 @@ The FCM reader/writer is checked against real files: parsing and re-encoding `li
 
 ## Install and run
 
-Cutline builds with Blood **0.0.21** and its first-party `ui`, `ui.app` and `image` packages. Follow Blood's [Get started](https://github.com/anomalyco/blood#get-started) instructions once (Xcode Command Line Tools on macOS 15+ Apple Silicon; Clang/LLVM, Visual Studio Build Tools and PowerShell 7 on Windows 10/11).
+Cutline builds with Blood **0.0.21** and its first-party `ui` package family. Follow Blood's [Get started](https://github.com/anomalyco/blood#get-started) instructions once (Xcode Command Line Tools on macOS 15+ Apple Silicon; Clang/LLVM, Visual Studio Build Tools and PowerShell 7 on Windows 10/11).
 
 Requires the repository's `mise.toml` tasks; `mise` is optional if you call `blood` directly.
 

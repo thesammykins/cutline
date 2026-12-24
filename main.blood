@@ -14,7 +14,7 @@ const T_LINE: u8 = 4u8
 const T_FREE: u8 = 5u8
 
 @derive(Copy)
-enum Msg {
+priv enum Msg {
     Tool(u8)
     SetShapeTool(u8)
     Pick(u64)
@@ -46,12 +46,12 @@ enum Msg {
     NewProject
 }
 
-struct Snapshot {
+priv struct Snapshot {
     shapes: Vec<Shape>
     selected: Option<u64>
 }
 
-struct State {
+priv struct State {
     shapes: Vec<Shape> = []
     next_id: u64 = 1u64
     selected: Option<u64> = Option<u64>.None
@@ -82,17 +82,17 @@ struct State {
     device_ok: bool = false
 }
 
-fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
     if v < lo { lo } else if v > hi { hi } else { v }
 }
 
-fn snapshot(s: State) -> Snapshot {
+priv fn snapshot(s: State) -> Snapshot {
     let copy: Vec<Shape> = []
     for sh in s.shapes { copy.push(sh.clone()) }
     Snapshot { shapes: copy, selected: s.selected }
 }
 
-fn push_undo(mut s: State) {
+priv fn push_undo(mut s: State) {
     s.undo.push(snapshot(s))
     if s.undo.len() > 64u64 {
         let kept: Vec<Snapshot> = []
@@ -102,32 +102,32 @@ fn push_undo(mut s: State) {
     s.redo.clear()
 }
 
-fn replace_shape(mut s: State, updated: Shape) {
+priv fn replace_shape(mut s: State, updated: Shape) {
     for i in 0..s.shapes.len() {
         if s.shapes[i].id == updated.id { s.shapes[i] = updated.clone(); return }
     }
 }
 
-fn find_shape(s: State, id: u64) -> Option<u64> {
+priv fn find_shape(s: State, id: u64) -> Option<u64> {
     for i in 0..s.shapes.len() { if s.shapes[i].id == id { return Option<u64>.Some(i) } }
     Option<u64>.None
 }
 
-fn selected_shape(s: State) -> Option<Shape> {
+priv fn selected_shape(s: State) -> Option<Shape> {
     if s.selected is .Some(id) {
         if find_shape(s, id) is .Some(i) { return Option<Shape>.Some(s.shapes[i].clone()) }
     }
     Option<Shape>.None
 }
 
-fn px_to_mm(s: State, x: f32, y: f32) -> Point {
+priv fn px_to_mm(s: State, x: f32, y: f32) -> Point {
     Point { x: ((x - s.view_ox) / s.view_scale).to_f64(), y: ((y - s.view_oy) / s.view_scale).to_f64() }
 }
 
-fn mm_to_px_x(s: State, x_mm: f64) -> f32 { s.view_ox + (x_mm * s.view_scale.to_f64()).to_f32() }
-fn mm_to_px_y(s: State, y_mm: f64) -> f32 { s.view_oy + (y_mm * s.view_scale.to_f64()).to_f32() }
+priv fn mm_to_px_x(s: State, x_mm: f64) -> f32 { s.view_ox + (x_mm * s.view_scale.to_f64()).to_f32() }
+priv fn mm_to_px_y(s: State, y_mm: f64) -> f32 { s.view_oy + (y_mm * s.view_scale.to_f64()).to_f32() }
 
-fn fit_view(mut s: State) {
+priv fn fit_view(mut s: State) {
     let sx = (STAGE_W - 72.0) / s.mat_w.to_f32()
     let sy = (STAGE_H - 72.0) / s.mat_h.to_f32()
     let sc = std.f32.min(sx, sy)
@@ -138,13 +138,13 @@ fn fit_view(mut s: State) {
     s.view_oy = (STAGE_H - mh) * 0.5
 }
 
-fn fresh_state() -> State {
+priv fn fresh_state() -> State {
     let s = State {}
     fit_view(mut s)
     s
 }
 
-fn hit_shape(s: State, p: Point) -> Option<u64> {
+priv fn hit_shape(s: State, p: Point) -> Option<u64> {
     let tol = (7.0 / s.view_scale).to_f64()
     let i = s.shapes.len()
     while i > 0u64 {
@@ -156,25 +156,25 @@ fn hit_shape(s: State, p: Point) -> Option<u64> {
     Option<u64>.None
 }
 
-fn make_preview(s: State, a: Point, b: Point) -> Option<Shape> {
-    if s.tool == T_RECT { return Option<Shape>.Some(make_rect(a, b, s.next_id)) }
-    if s.tool == T_ELLIPSE { return Option<Shape>.Some(make_ellipse(a, b, s.next_id)) }
-    if s.tool == T_POLYGON { return Option<Shape>.Some(make_polygon(a, b, s.polygon_sides, s.next_id)) }
+priv fn make_preview(s: State, a: Point, b: Point) -> Option<Shape> {
+    if s.tool == T_RECT { return Option<Shape>.Some(Shape.rect(a, b, s.next_id)) }
+    if s.tool == T_ELLIPSE { return Option<Shape>.Some(Shape.ellipse(a, b, s.next_id)) }
+    if s.tool == T_POLYGON { return Option<Shape>.Some(Shape.polygon(a, b, s.polygon_sides, s.next_id)) }
     if s.tool == T_LINE {
         if Point.dist(a, b) < 0.2 { return Option<Shape>.None }
-        return Option<Shape>.Some(make_line(a, b, s.next_id))
+        return Option<Shape>.Some(Shape.line(a, b, s.next_id))
     }
     Option<Shape>.None
 }
 
-fn delete_shape(mut s: State, id: u64) {
+priv fn delete_shape(mut s: State, id: u64) {
     let kept: Vec<Shape> = []
     for i in 0..s.shapes.len() { if s.shapes[i].id != id { kept.push(s.shapes[i].clone()) } }
     s.shapes = move kept
     if s.selected is .Some(sel) { if sel == id { s.selected = Option<u64>.None } }
 }
 
-fn commit_new_shape(mut s: State) {
+priv fn commit_new_shape(mut s: State) {
     if s.preview is .Some(sh) {
         let candidate = sh.clone()
         let b = shape_bounds(candidate)
@@ -194,7 +194,7 @@ fn commit_new_shape(mut s: State) {
     s.preview = Option<Shape>.None
 }
 
-fn duplicate_selected(mut s: State) {
+priv fn duplicate_selected(mut s: State) {
     if selected_shape(s) is .Some(sh) {
         push_undo(mut s)
         let nid = s.next_id
@@ -207,7 +207,7 @@ fn duplicate_selected(mut s: State) {
     }
 }
 
-fn transform_selected(mut s: State, kind: u8, amount: f64) {
+priv fn transform_selected(mut s: State, kind: u8, amount: f64) {
     if selected_shape(s) is .Some(sh) {
         push_undo(mut s)
         let b = shape_bounds(sh)
@@ -225,7 +225,7 @@ fn transform_selected(mut s: State, kind: u8, amount: f64) {
     }
 }
 
-fn set_device(mut s: State) needs { UsbSys } {
+priv fn set_device(mut s: State) needs { UsbSys } {
     let info = probe()
     s.connected = info.connected
     s.serial = info.serial
@@ -239,7 +239,7 @@ fn set_device(mut s: State) needs { UsbSys } {
 
 // ---- file operations ----
 
-fn import_file(mut s: State) needs { std.sys.Fs, DialogSys } {
+priv fn import_file(mut s: State) needs { std.sys.Fs, DialogSys } {
     let path = open_dialog("Import a design", ["svg", "dxf", "fcm", "cutline"]) ?? ""
     if path.is_empty() { return }
     if path.ends_with(".cutline") {
@@ -306,7 +306,7 @@ fn import_file(mut s: State) needs { std.sys.Fs, DialogSys } {
     s.status = "Unsupported file type. Import SVG, DXF, FCM or .cutline."
 }
 
-fn open_project_at(mut s: State, path: str) needs { std.sys.Fs } {
+priv fn open_project_at(mut s: State, path: str) needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text(path) catch { _ => { s.status = "Could not read the project file"; return } }
     let data = decode_project(text) catch {
         ProjectError.Malformed { message } => { s.status = "Project error: ${message}"; return }
@@ -326,13 +326,13 @@ fn open_project_at(mut s: State, path: str) needs { std.sys.Fs } {
     s.status = "Opened ${path}"
 }
 
-fn open_project_dialog(mut s: State) needs { std.sys.Fs, DialogSys } {
+priv fn open_project_dialog(mut s: State) needs { std.sys.Fs, DialogSys } {
     if open_dialog("Open a Cutline project", ["cutline"]) is .Some(path) {
         open_project_at(mut s, path)
     }
 }
 
-fn save_project(mut s: State, save_as: bool) needs { std.sys.Fs, DialogSys } {
+priv fn save_project(mut s: State, save_as: bool) needs { std.sys.Fs, DialogSys } {
     let path = if !save_as && !s.project_path.is_empty() {
         s.project_path.clone()
     } else {
@@ -350,7 +350,7 @@ fn save_project(mut s: State, save_as: bool) needs { std.sys.Fs, DialogSys } {
     s.status = "Saved $path"
 }
 
-fn export_fcm(mut s: State) needs { std.sys.Fs, DialogSys } {
+priv fn export_fcm(mut s: State) needs { std.sys.Fs, DialogSys } {
     if s.shapes.len() == 0u64 { s.status = "Add or import a design first"; return }
     let raw = save_dialog("Export FCM for ScanNCut", "design.fcm", ["fcm"]) ?? ""
     if raw.is_empty() { return }
@@ -361,7 +361,7 @@ fn export_fcm(mut s: State) needs { std.sys.Fs, DialogSys } {
     s.status = "Exported FCM to $path"
 }
 
-fn send_to_cutter(mut s: State) needs { UsbSys } {
+priv fn send_to_cutter(mut s: State) needs { UsbSys } {
     if s.shapes.len() == 0u64 { s.status = "Add or import a design first"; return }
     let doc = from_shapes(s.shapes, "Cutline design", s.mat_w, s.mat_h)
     let bytes = encode(doc)
@@ -373,7 +373,7 @@ fn send_to_cutter(mut s: State) needs { UsbSys } {
 
 // ---- input handling ----
 
-fn nudge_selected(mut s: State, dx: f64, dy: f64) {
+priv fn nudge_selected(mut s: State, dx: f64, dy: f64) {
     if selected_shape(s) is .Some(sh) {
         push_undo(mut s)
         replace_shape(mut s, translate_shape(sh, dx, dy))
@@ -381,7 +381,7 @@ fn nudge_selected(mut s: State, dx: f64, dy: f64) {
     }
 }
 
-fn handle_canvas_down(mut s: State, x: f32, y: f32, clicks: u32) {
+priv fn handle_canvas_down(mut s: State, x: f32, y: f32, clicks: u32) {
     let p = px_to_mm(s, x, y)
     s.start_mm = p
     s.last_mm = p
@@ -405,7 +405,7 @@ fn handle_canvas_down(mut s: State, x: f32, y: f32, clicks: u32) {
     let _ = clicks
 }
 
-fn handle_canvas_move(mut s: State, x: f32, y: f32) {
+priv fn handle_canvas_move(mut s: State, x: f32, y: f32) {
     let p = px_to_mm(s, x, y)
     if s.gesture == 1u8 {
         if selected_shape(s) is .Some(sh) {
@@ -424,14 +424,14 @@ fn handle_canvas_move(mut s: State, x: f32, y: f32) {
             s.free_pts.push(p)
             let pts: Vec<Point> = []
             for q in s.free_pts { pts.push(q) }
-            let mut_sh = make_polyline(pts, false, s.next_id, s.new_tool)
+            let mut_sh = Shape.polyline(pts, false, s.next_id, s.new_tool)
             mut_sh.name = "Freehand"
             s.preview = Option<Shape>.Some(move mut_sh)
         }
     }
 }
 
-fn handle_canvas_up(mut s: State, x: f32, y: f32) {
+priv fn handle_canvas_up(mut s: State, x: f32, y: f32) {
     let p = px_to_mm(s, x, y)
     if s.gesture == 1u8 {
         s.gesture = 0u8
@@ -443,7 +443,7 @@ fn handle_canvas_up(mut s: State, x: f32, y: f32) {
         if s.free_pts.len() >= 2u64 {
             let pts: Vec<Point> = []
             for q in s.free_pts { pts.push(q) }
-            let mut_sh = make_polyline(pts, false, s.next_id, s.new_tool)
+            let mut_sh = Shape.polyline(pts, false, s.next_id, s.new_tool)
             mut_sh.name = "Freehand"
             s.preview = Option<Shape>.Some(move mut_sh)
             commit_new_shape(mut s)
@@ -455,7 +455,7 @@ fn handle_canvas_up(mut s: State, x: f32, y: f32) {
     }
 }
 
-fn canvas_wheel(mut s: State, x: f32, y: f32, dy: f32) {
+priv fn canvas_wheel(mut s: State, x: f32, y: f32, dy: f32) {
     let old = s.view_scale
     let factor = std.f32.pow(2.718281828, -dy * 0.0015)
     let sc = clamp_f32(old * factor, 0.35, 16.0)
@@ -468,7 +468,7 @@ fn canvas_wheel(mut s: State, x: f32, y: f32, dy: f32) {
     }
 }
 
-fn undo(mut s: State) {
+priv fn undo(mut s: State) {
     if s.undo.len() > 0u64 {
         let prev = s.undo.pop() ?? Snapshot { shapes: [], selected: Option<u64>.None }
         s.redo.push(snapshot(s))
@@ -481,7 +481,7 @@ fn undo(mut s: State) {
     }
 }
 
-fn redo(mut s: State) {
+priv fn redo(mut s: State) {
     if s.redo.len() > 0u64 {
         let next = s.redo.pop() ?? Snapshot { shapes: [], selected: Option<u64>.None }
         s.undo.push(snapshot(s))
@@ -494,7 +494,7 @@ fn redo(mut s: State) {
     }
 }
 
-fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, UsbSys } {
+priv fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, UsbSys } {
     match msg {
         .Tool(t) => { s.tool = t; s.gesture = 0u8; s.preview = Option<Shape>.None; s.free_pts.clear() }
         .SetShapeTool(t) => {
@@ -578,7 +578,7 @@ fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, UsbSys 
 
 // ---- painting ----
 
-fn tool_color(tool: u8, selected: bool) -> ui.Color {
+priv fn tool_color(tool: u8, selected: bool) -> ui.Color {
     if selected { return ui.Color.srgb(255u8, 255u8, 255u8, 1.0) }
     if tool == TOOL_DRAW { return ui.Color.srgb(92u8, 196u8, 255u8, 1.0) }
     if tool == TOOL_SCORE { return ui.Color.srgb(255u8, 190u8, 80u8, 1.0) }
@@ -586,7 +586,7 @@ fn tool_color(tool: u8, selected: bool) -> ui.Color {
     ui.Color.srgb(255u8, 112u8, 106u8, 1.0)
 }
 
-fn paint_shape(mut c: ui.canvas.Ctx, s: State, sh: Shape, selected: bool) {
+priv fn paint_shape(mut c: ui.canvas.Ctx, s: State, sh: Shape, selected: bool) {
     let ink = tool_color(sh.tool, selected)
     let w: f32 = if selected { 3.0 } else { 2.0 }
     let st = ui.canvas.StrokeStyle { width: w, ink, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
@@ -617,7 +617,7 @@ fn paint_shape(mut c: ui.canvas.Ctx, s: State, sh: Shape, selected: bool) {
     }
 }
 
-fn paint_stage(s: State, mut c: ui.canvas.Ctx) {
+priv fn paint_stage(s: State, mut c: ui.canvas.Ctx) {
     let grid = ui.Color.srgb(255u8, 255u8, 255u8, 0.055)
     let border = ui.Color.srgb(255u8, 255u8, 255u8, 0.22)
     let mat_fill = ui.Color.srgb(24u8, 28u8, 35u8, 1.0)
@@ -655,11 +655,11 @@ fn paint_stage(s: State, mut c: ui.canvas.Ctx) {
 
 // ---- chrome ----
 
-fn small_style(mut v: ui.View<Msg>, size: f32, color: ui.Color) -> ui.StyleId {
+priv fn small_style(mut v: ui.View<Msg>, size: f32, color: ui.Color) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(size, ui.FACE_MEDIUM), color: .Some(color) })
 }
 
-fn tool_button(mut v: ui.View<Msg>, idx: u64, glyph: str, tip: str, active: bool, t: ui.Theme) {
+priv fn tool_button(mut v: ui.View<Msg>, idx: u64, glyph: str, tip: str, active: bool, t: ui.Theme) {
     let bg = if active { ui.Color.srgb(255u8, 88u8, 94u8, 1.0) } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.0) }
     let hov = if active { bg } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.08) }
     let st = v.style(ui.Style { bg: .Some(bg), hover_bg: .Some(hov), pressed_bg: .Some(hov), radius: 10.0 })
@@ -671,11 +671,11 @@ fn tool_button(mut v: ui.View<Msg>, idx: u64, glyph: str, tip: str, active: bool
     }
 }
 
-fn tool_glyph(i: u64) -> str {
+priv fn tool_glyph(i: u64) -> str {
     if i == 0u64 { "SEL" } else if i == 1u64 { "RECT" } else if i == 2u64 { "OVAL" } else if i == 3u64 { "POLY" } else if i == 4u64 { "LINE" } else { "PEN" }
 }
 
-fn draw_top(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+priv fn draw_top(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     // The window uses a full-size content view, so the left inset clears the macOS traffic lights
     // and every control lives in one vertically centred row of the same height.
     let bar = v.style(ui.Style { bg: .Some(ui.Color.srgb(17u8, 20u8, 25u8, 1.0)), pad: ui.Insets { left: 94.0, right: 18.0, top: 8.0, bottom: 8.0 }, border_w: 0.0 })
@@ -700,7 +700,7 @@ fn draw_top(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     }
 }
 
-fn draw_rail(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+priv fn draw_rail(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     let rail = v.style(ui.Style { bg: .Some(ui.Color.srgb(14u8, 17u8, 21u8, 1.0)), pad: ui.Insets.xy(10.0, 12.0) })
     let names: [str; 6] = ["Select", "Rectangle", "Ellipse", "Polygon", "Line", "Freehand"]
     v.col("rail", ui.Box { w: .Fixed(68.0), h: .Fill, style: rail, gap: 8.0 }) { mut v =>
@@ -710,7 +710,7 @@ fn draw_rail(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     }
 }
 
-fn draw_right(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+priv fn draw_right(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     let panel = v.style(ui.Style { bg: .Some(ui.Color.srgb(15u8, 18u8, 22u8, 1.0)), pad: ui.Insets.all(14.0) })
     let card = v.style(ui.Style { bg: .Some(ui.Color.srgb(22u8, 26u8, 33u8, 1.0)), radius: 10.0, pad: ui.Insets.all(10.0) })
     let head = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_BOLD), color: .Some(t.muted) })
@@ -804,7 +804,7 @@ fn draw_right(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     }
 }
 
-fn draw_status(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
+priv fn draw_status(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     let st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 4.0), color: .Some(t.muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
     v.row("status", ui.Box { h: .Fixed(24.0), align: .Center, gap: 10.0 }) { mut v =>
         v.text("msg", s.status, st)
@@ -815,7 +815,7 @@ fn draw_status(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     }
 }
 
-fn draw(s: State, mut v: ui.View<Msg>) {
+priv fn draw(s: State, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let root = v.style(ui.Style { bg: .Some(ui.Color.srgb(11u8, 13u8, 17u8, 1.0)) })
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>

@@ -11,14 +11,14 @@ pub enum ImportError {
     Unsupported { message: str }
 }
 
-struct Attr { name: str, value: str }
+priv struct Attr { name: str, value: str }
 
 @derive(Copy)
-struct Xf { a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64 }
+priv struct Xf { a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64 }
 
-fn Xf.id() -> Xf { Xf { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 } }
+priv fn Xf.id() -> Xf { Xf { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 } }
 
-fn xf_mul(p: Xf, q: Xf) -> Xf {
+priv fn xf_mul(p: Xf, q: Xf) -> Xf {
     Xf {
         a: p.a * q.a + p.c * q.b
         b: p.b * q.a + p.d * q.b
@@ -29,18 +29,18 @@ fn xf_mul(p: Xf, q: Xf) -> Xf {
     }
 }
 
-fn xf_apply(x: Xf, px: f64, py: f64) -> Point {
+priv fn xf_apply(x: Xf, px: f64, py: f64) -> Point {
     Point { x: x.a * px + x.c * py + x.tx, y: x.b * px + x.d * py + x.ty }
 }
 
-fn is_space(c: u8) -> bool { c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 }
+priv fn is_space(c: u8) -> bool { c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 }
 
-fn attr_of(attrs: [Attr], name: str) -> Option<str> {
+priv fn attr_of(attrs: [Attr], name: str) -> Option<str> {
     for a in attrs { if a.name == name { return Option<str>.Some(a.value.clone()) } }
     Option<str>.None
 }
 
-fn parse_number_prefix(s: str, from_i: u64) -> (f64, u64, bool) {
+priv fn parse_number_prefix(s: str, from_i: u64) -> (f64, u64, bool) {
     let mut_i = from_i
     let i = mut_i
     let n = s.len()
@@ -67,7 +67,7 @@ fn parse_number_prefix(s: str, from_i: u64) -> (f64, u64, bool) {
     (v, i, true)
 }
 
-fn parse_len_mm(s: str) -> Option<f64> {
+priv fn parse_len_mm(s: str) -> Option<f64> {
     let t = s.trim()
     if t.is_empty() { return Option<f64>.None }
     let (v, at, ok) = parse_number_prefix(t, 0u64)
@@ -82,7 +82,7 @@ fn parse_len_mm(s: str) -> Option<f64> {
     else { Option<f64>.Some(v * 25.4 / 96.0) }
 }
 
-fn parse_len_px(s: str) -> Option<f64> {
+priv fn parse_len_px(s: str) -> Option<f64> {
     let t = s.trim()
     let (v, at, ok) = parse_number_prefix(t, 0u64)
     if !ok { return Option<f64>.None }
@@ -97,9 +97,9 @@ fn parse_len_px(s: str) -> Option<f64> {
 
 // ---- XML tag scanning ----
 
-struct TagScan { text: str, pos: u64 }
+priv struct TagScan { text: str, pos: u64 }
 
-fn find_byte(s: str, from: u64, needle: u8) -> Option<u64> {
+priv fn find_byte(s: str, from: u64, needle: u8) -> Option<u64> {
     let i = from
     while i < s.len() {
         if s.byte(i) == needle { return Option<u64>.Some(i) }
@@ -108,7 +108,7 @@ fn find_byte(s: str, from: u64, needle: u8) -> Option<u64> {
     Option<u64>.None
 }
 
-fn tag_name_end(s: str, start: u64) -> u64 {
+priv fn tag_name_end(s: str, start: u64) -> u64 {
     let i = start
     while i < s.len() {
         let c = s.byte(i)
@@ -118,7 +118,7 @@ fn tag_name_end(s: str, start: u64) -> u64 {
     i
 }
 
-fn parse_attrs(s: str, from: u64, to: u64) -> Vec<Attr> {
+priv fn parse_attrs(s: str, from: u64, to: u64) -> Vec<Attr> {
     let out: Vec<Attr> = []
     let i = from
     while i < to {
@@ -144,7 +144,7 @@ fn parse_attrs(s: str, from: u64, to: u64) -> Vec<Attr> {
     out
 }
 
-fn find_root_svg(text: str) -> Option<(u64, u64, u64, Vec<Attr>)> {
+priv fn find_root_svg(text: str) -> Option<(u64, u64, u64, Vec<Attr>)> {
     // Return (tag content start, content end, after '>' offset, attrs) for the first <svg>.
     let i = 0u64
     let n = text.len()
@@ -173,21 +173,20 @@ fn find_root_svg(text: str) -> Option<(u64, u64, u64, Vec<Attr>)> {
     Option<(u64, u64, u64, Vec<Attr>)>.None
 }
 
-fn find_sub(s: str, from: u64, needle: str) -> Option<u64> {
+priv fn find_sub(s: str, from: u64, needle: str) -> Option<u64> {
     let nb = std.bytes.of_str(needle)
     let nl = nb.len()
     if nl == 0u64 || from + nl > s.len() { return Option<u64>.None }
     let i = from
     while i + nl <= s.len() {
-        let hit = true
-        for k in 0..nl { if s.byte(i + k) != nb[k] { hit = false; break } }
+        let hit = for k in 0..nl { if s.byte(i + k) != nb[k] { break false } } else { true }
         if hit { return Option<u64>.Some(i) }
         i += 1u64
     }
     Option<u64>.None
 }
 
-fn find_tag_end(s: str, from: u64) -> Option<u64> {
+priv fn find_tag_end(s: str, from: u64) -> Option<u64> {
     let i = from
     let n = s.len()
     let quote = 0u8
@@ -206,7 +205,7 @@ fn find_tag_end(s: str, from: u64) -> Option<u64> {
     Option<u64>.None
 }
 
-fn number_list(s: str) -> Vec<f64> {
+priv fn number_list(s: str) -> Vec<f64> {
     let out: Vec<f64> = []
     let i = 0u64
     while i < s.len() {
@@ -220,7 +219,7 @@ fn number_list(s: str) -> Vec<f64> {
     out
 }
 
-fn parse_transform(s: str) -> Xf {
+priv fn parse_transform(s: str) -> Xf {
     let result = Xf.id()
     let i = 0u64
     while i < s.len() {
@@ -265,14 +264,14 @@ fn parse_transform(s: str) -> Xf {
 
 // ---- SVG path data ----
 
-struct SubPath {
+priv struct SubPath {
     start: Point
     cur: Point
     closed: bool
     segs: Vec<Segment>
 }
 
-fn emit_subpaths(mut out: Vec<Shape>, subs: Vec<SubPath>, xf: Xf, next_id: u64) -> u64 {
+priv fn emit_subpaths(mut out: Vec<Shape>, subs: Vec<SubPath>, xf: Xf, next_id: u64) -> u64 {
     let id = next_id
     for sp in subs {
         if sp.segs.len() == 0u64 { continue }
@@ -298,7 +297,7 @@ fn emit_subpaths(mut out: Vec<Shape>, subs: Vec<SubPath>, xf: Xf, next_id: u64) 
 }
 
 
-fn arc_to_points(x1: f64, y1: f64, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool, x2: f64, y2: f64) -> Vec<Point> {
+priv fn arc_to_points(x1: f64, y1: f64, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool, x2: f64, y2: f64) -> Vec<Point> {
     let out: Vec<Point> = []
     let rx = std.f64.abs(rx_in)
     let ry = std.f64.abs(ry_in)
@@ -340,12 +339,12 @@ fn arc_to_points(x1: f64, y1: f64, rx_in: f64, ry_in: f64, rot_deg: f64, large: 
     out
 }
 
-fn ensure_sub(mut cur: SubPath, x: f64, y: f64) {
+priv fn ensure_sub(mut cur: SubPath, x: f64, y: f64) {
     let p = Point { x, y }
     cur.start = p; cur.cur = p; cur.closed = false; cur.segs.clear()
 }
 
-fn parse_path(d: str, mut out: Vec<Shape>, xf: Xf, next_id: u64) -> u64 {
+priv fn parse_path(d: str, mut out: Vec<Shape>, xf: Xf, next_id: u64) -> u64 {
     let subs: Vec<SubPath> = []
     let cur = SubPath { start: Point { x: 0.0, y: 0.0 }, cur: Point { x: 0.0, y: 0.0 }, closed: false, segs: [] }
     let have = false
@@ -496,17 +495,17 @@ fn parse_path(d: str, mut out: Vec<Shape>, xf: Xf, next_id: u64) -> u64 {
 
 // ---- primitives ----
 
-fn emit_primitive(mut out: Vec<Shape>, move sub: SubPath, xf: Xf, next_id: u64) -> u64 {
+priv fn emit_primitive(mut out: Vec<Shape>, move sub: SubPath, xf: Xf, next_id: u64) -> u64 {
     let subs: Vec<SubPath> = []
     subs.push(sub)
     emit_subpaths(mut out, subs, xf, next_id)
 }
 
-fn attr_num(attrs: [Attr], name: str) -> f64 {
+priv fn attr_num(attrs: [Attr], name: str) -> f64 {
     if attr_of(attrs, name) is .Some(v) { parse_number_prefix(v, 0u64).0 } else { 0.0 }
 }
 
-fn primitive_shape(tag: str, attrs: [Attr], mut out: Vec<Shape>, xf: Xf, next_id: u64) -> u64 {
+priv fn primitive_shape(tag: str, attrs: [Attr], mut out: Vec<Shape>, xf: Xf, next_id: u64) -> u64 {
     if tag == "rect" {
         let x = attr_num(attrs, "x"); let y = attr_num(attrs, "y")
         let w = attr_num(attrs, "width"); let h = attr_num(attrs, "height")

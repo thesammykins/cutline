@@ -19,7 +19,7 @@ pub fn Bounds.empty() -> Bounds {
     Bounds { min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 }
 }
 
-fn grow_min_max(p: Point, mut b: Bounds) {
+priv fn grow_min_max(p: Point, mut b: Bounds) {
     if p.x < b.min_x { b.min_x = p.x }
     if p.x > b.max_x { b.max_x = p.x }
     if p.y < b.min_y { b.min_y = p.y }
@@ -60,7 +60,7 @@ pub fn shapes_bounds(shapes: [Shape]) -> Bounds {
     b
 }
 
-fn cubic_at(p0: Point, c1: Point, c2: Point, p3: Point, t: f64) -> Point {
+priv fn cubic_at(p0: Point, c1: Point, c2: Point, p3: Point, t: f64) -> Point {
     let u = 1.0 - t
     let a = u * u * u
     let b = 3.0 * u * u * t
@@ -101,7 +101,7 @@ pub fn shape_flatten(s: Shape, tolerance: f64) -> Vec<Point> {
     pts
 }
 
-fn dist_point_segment(p: Point, a: Point, b: Point) -> f64 {
+priv fn dist_point_segment(p: Point, a: Point, b: Point) -> f64 {
     let dx = b.x - a.x
     let dy = b.y - a.y
     let len2 = dx * dx + dy * dy
@@ -121,7 +121,7 @@ pub fn shape_hit(s: Shape, p: Point, tolerance_mm: f64) -> bool {
     false
 }
 
-fn shape_segments_from_points(points: [Point], closed: bool, id: u64, tool: u8, name: str) -> Shape {
+priv fn shape_segments_from_points(points: [Point], closed: bool, id: u64, tool: u8, name: str) -> Shape {
     let clean: Vec<Point> = []
     for p in points {
         if clean.len() == 0u64 || Point.dist(clean[clean.len() - 1u64], p) > 0.0005 { clean.push(p) }
@@ -144,15 +144,15 @@ fn shape_segments_from_points(points: [Point], closed: bool, id: u64, tool: u8, 
     Shape { id, tool, name: name.clone(), closed: c, start, segs: move segs }
 }
 
-pub fn make_polyline(points: [Point], closed: bool, id: u64, tool: u8) -> Shape {
+pub fn Shape.polyline(points: [Point], closed: bool, id: u64, tool: u8) -> Shape {
     shape_segments_from_points(points, closed, id, tool, "Freehand")
 }
 
-pub fn make_line(a: Point, b: Point, id: u64) -> Shape {
+pub fn Shape.line(a: Point, b: Point, id: u64) -> Shape {
     Shape { id, tool: TOOL_CUT, name: "Line", closed: false, start: a, segs: [Segment.Line { end: b }].to_vec() }
 }
 
-pub fn make_rect(a: Point, b: Point, id: u64) -> Shape {
+pub fn Shape.rect(a: Point, b: Point, id: u64) -> Shape {
     let x0 = std.f64.min(a.x, b.x); let x1 = std.f64.max(a.x, b.x)
     let y0 = std.f64.min(a.y, b.y); let y1 = std.f64.max(a.y, b.y)
     let pts: [Point] = [Point { x: x0, y: y0 }, Point { x: x1, y: y0 }, Point { x: x1, y: y1 }, Point { x: x0, y: y1 }]
@@ -161,7 +161,7 @@ pub fn make_rect(a: Point, b: Point, id: u64) -> Shape {
     s
 }
 
-pub fn make_polygon(center: Point, edge: Point, sides: u64, id: u64) -> Shape {
+pub fn Shape.polygon(center: Point, edge: Point, sides: u64, id: u64) -> Shape {
     let n = std.num.clamp<u64>(sides, 3u64, 64u64)
     let r = Point.dist(center, edge)
     let a0 = std.f64.atan2(edge.y - center.y, edge.x - center.x)
@@ -175,7 +175,7 @@ pub fn make_polygon(center: Point, edge: Point, sides: u64, id: u64) -> Shape {
     s
 }
 
-pub fn make_ellipse(a: Point, b: Point, id: u64) -> Shape {
+pub fn Shape.ellipse(a: Point, b: Point, id: u64) -> Shape {
     let cx = (a.x + b.x) * 0.5
     let cy = (a.y + b.y) * 0.5
     let rx = std.f64.abs(b.x - a.x) * 0.5
@@ -191,7 +191,7 @@ pub fn make_ellipse(a: Point, b: Point, id: u64) -> Shape {
     Shape { id, tool: TOOL_CUT, name: "Ellipse", closed: true, start, segs }
 }
 
-fn xf_point(p: Point, a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64) -> Point {
+priv fn xf_point(p: Point, a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64) -> Point {
     Point { x: a * p.x + c * p.y + tx, y: b * p.x + d * p.y + ty }
 }
 
@@ -275,7 +275,7 @@ pub fn simplify_rdp(points: [Point], epsilon: f64) -> Vec<Point> {
     out
 }
 
-fn vec_points(points: [Point]) -> Vec<Point> {
+priv fn vec_points(points: [Point]) -> Vec<Point> {
     let out: Vec<Point> = []
     for p in points { out.push(p) }
     out

@@ -1,3 +1,4 @@
 {
+  "lexicon": true,
   "allow": ["silent_catch", "empty_catch_swallow"]
 }

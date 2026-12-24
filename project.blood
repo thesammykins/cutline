@@ -12,17 +12,17 @@ pub struct ProjectData {
     pub mat_h: f64
 }
 
-fn fmt_num(v: f64) -> str {
+priv fn fmt_num(v: f64) -> str {
     // Keep enough precision for FCM hundredths of a millimetre while avoiding scientific notation.
     let scaled = std.f64.round(v * 1000.0) / 1000.0
     "${scaled}"
 }
 
-fn parse_num(s: str) -> f64 fails { ProjectError } {
+priv fn parse_num(s: str) -> f64 fails { ProjectError } {
     std.num.parse_f64(s) catch { std.Malformed { .. } => fail ProjectError.Malformed { message: "expected a number in the project file" } }
 }
 
-fn parse_u64(s: str) -> u64 fails { ProjectError } {
+priv fn parse_u64(s: str) -> u64 fails { ProjectError } {
     std.num.parse_u64(s) catch { std.Malformed { .. } => fail ProjectError.Malformed { message: "expected an integer in the project file" }, std.Overflow { .. } => fail ProjectError.Malformed { message: "integer out of range in the project file" } }
 }
 

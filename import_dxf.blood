@@ -3,15 +3,15 @@
 /// placed with a 10 mm margin at the top-left.
 namespace cutline
 
-fn dxf_num(s: str) -> f64 {
+priv fn dxf_num(s: str) -> f64 {
     std.num.parse_f64(s.trim()) catch { std.Malformed { .. } => 0.0 }
 }
 
-fn dxf_int(s: str) -> i64 {
+priv fn dxf_int(s: str) -> i64 {
     std.num.parse_i64(s.trim()) catch { std.Malformed { .. } => 0i64, std.Overflow { .. } => 0i64 }
 }
 
-fn dxf_circle_points(cx: f64, cy: f64, rx: f64, ry: f64, a0_deg: f64, a1_deg: f64, full: bool) -> Vec<Point> {
+priv fn dxf_circle_points(cx: f64, cy: f64, rx: f64, ry: f64, a0_deg: f64, a1_deg: f64, full: bool) -> Vec<Point> {
     let pts: Vec<Point> = []
     let a0 = a0_deg * 0.017453292519943295
     let a1 = a1_deg * 0.017453292519943295
@@ -26,9 +26,9 @@ fn dxf_circle_points(cx: f64, cy: f64, rx: f64, ry: f64, a0_deg: f64, a1_deg: f6
     pts
 }
 
-fn dxf_finish_segment(mut shapes: Vec<Shape>, pts: Vec<Point>, closed: bool, id: u64) -> u64 {
+priv fn dxf_finish_segment(mut shapes: Vec<Shape>, pts: Vec<Point>, closed: bool, id: u64) -> u64 {
     if pts.len() < 2u64 { return id }
-    let s = make_polyline(pts, closed, id, TOOL_CUT)
+    let s = Shape.polyline(pts, closed, id, TOOL_CUT)
     s.name = if closed { "DXF closed polyline" } else { "DXF line" }
     shapes.push(move s)
     id + 1u64
@@ -157,9 +157,9 @@ pub fn import_dxf(text: str, next_id: u64) -> Vec<Shape> fails { ImportError } {
     out
 }
 
-fn dxf_finish_loop(mut shapes: Vec<Shape>, pts: Vec<Point>, id: u64, name: str) -> u64 {
+priv fn dxf_finish_loop(mut shapes: Vec<Shape>, pts: Vec<Point>, id: u64, name: str) -> u64 {
     if pts.len() < 2u64 { return id }
-    let s = make_polyline(pts, true, id, TOOL_CUT)
+    let s = Shape.polyline(pts, true, id, TOOL_CUT)
     s.name = name.clone()
     shapes.push(move s)
     id + 1u64

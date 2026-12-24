@@ -103,25 +103,25 @@ pub struct FcmFile {
 }
 
 /// Bounds-checked little-endian reader over the original buffer.
-struct Reader {
+priv struct Reader {
     data: Vec<u8>
     pos: u64
     limit: u64
 }
 
-fn vec_copy(xs: [u8]) -> Vec<u8> {
+priv fn vec_copy(xs: [u8]) -> Vec<u8> {
     let out = Vec.with_capacity<u8>(xs.len())
     for x in xs { out.push(x) }
     out
 }
 
-fn Reader.new(data: [u8]) -> Reader {
+priv fn Reader.new(data: [u8]) -> Reader {
     let owned = vec_copy(data)
     let n = owned.len()
     Reader { data: owned, pos: 0u64, limit: n }
 }
 
-fn Reader.take(mut r: Reader, n: u64) -> Vec<u8> fails { FcmError } {
+priv fn Reader.take(mut r: Reader, n: u64) -> Vec<u8> fails { FcmError } {
     if n > r.limit || r.pos > r.limit - n {
         fail FcmError.Malformed { message: "unexpected end of FCM data" }
     }
@@ -131,44 +131,44 @@ fn Reader.take(mut r: Reader, n: u64) -> Vec<u8> fails { FcmError } {
     out
 }
 
-fn Reader.u8(mut r: Reader) -> u8 fails { FcmError } {
+priv fn Reader.u8(mut r: Reader) -> u8 fails { FcmError } {
     let b = r.take(1u64)?
     b[0]
 }
 
-fn Reader.u16(mut r: Reader) -> u16 fails { FcmError } {
+priv fn Reader.u16(mut r: Reader) -> u16 fails { FcmError } {
     let b = r.take(2u64)?
     b[0].to_u16() | (b[1].to_u16() << 8u16)
 }
 
-fn Reader.u32(mut r: Reader) -> u32 fails { FcmError } {
+priv fn Reader.u32(mut r: Reader) -> u32 fails { FcmError } {
     let b = r.take(4u64)?
     b[0].to_u32() | (b[1].to_u32() << 8u32) | (b[2].to_u32() << 16u32) | (b[3].to_u32() << 24u32)
 }
 
-fn Reader.i32(mut r: Reader) -> i32 fails { FcmError } {
+priv fn Reader.i32(mut r: Reader) -> i32 fails { FcmError } {
     std.u32.cast_signed(r.u32()?)
 }
 
-fn Reader.f32(mut r: Reader) -> f32 fails { FcmError } {
+priv fn Reader.f32(mut r: Reader) -> f32 fails { FcmError } {
     std.f32.from_bits(r.u32()?)
 }
 
-fn Reader.remaining(mut r: Reader) -> u64 { r.limit - r.pos }
+priv fn Reader.remaining(mut r: Reader) -> u64 { r.limit - r.pos }
 
-fn Reader.take_reader(mut r: Reader, n: u64) -> Reader fails { FcmError } {
+priv fn Reader.take_reader(mut r: Reader, n: u64) -> Reader fails { FcmError } {
     let bytes = r.take(n)?
     Reader.new(bytes)
 }
 
-fn Reader.utf8(mut r: Reader, n: u64) -> str fails { FcmError } {
+priv fn Reader.utf8(mut r: Reader, n: u64) -> str fails { FcmError } {
     let b = r.take(n)?
     std.text.from_utf8(b) catch {
         std.Malformed { .. } => fail FcmError.Malformed { message: "invalid UTF-8 in FCM header" }
     }
 }
 
-fn Reader.utf8_fixed(mut r: Reader, n: u64) -> str fails { FcmError } {
+priv fn Reader.utf8_fixed(mut r: Reader, n: u64) -> str fails { FcmError } {
     let b = r.take(n)?
     let k: u64 = 0u64
     for x in b {
@@ -180,7 +180,7 @@ fn Reader.utf8_fixed(mut r: Reader, n: u64) -> str fails { FcmError } {
     }
 }
 
-fn utf8_push_scalar(mut out: Vec<u8>, cp: u32) {
+priv fn utf8_push_scalar(mut out: Vec<u8>, cp: u32) {
     if cp < 0x80u32 {
         out.push(cp.to_u8())
     } else if cp < 0x800u32 {
@@ -193,7 +193,7 @@ fn utf8_push_scalar(mut out: Vec<u8>, cp: u32) {
     }
 }
 
-fn Reader.utf16_len_prefixed(mut r: Reader) -> str fails { FcmError } {
+priv fn Reader.utf16_len_prefixed(mut r: Reader) -> str fails { FcmError } {
     let n = r.u8()?.to_u64()
     let units = Vec.with_capacity<u16>(n)
     for _ in 0..n { units.push(r.u16()?) }
@@ -219,11 +219,11 @@ fn Reader.utf16_len_prefixed(mut r: Reader) -> str fails { FcmError } {
     }
 }
 
-fn Reader.point(mut r: Reader) -> FcmPoint fails { FcmError } {
+priv fn Reader.point(mut r: Reader) -> FcmPoint fails { FcmError } {
     FcmPoint { x: r.i32()?, y: r.i32()? }
 }
 
-fn read_outline(mut r: Reader) -> FcmOutline fails { FcmError } {
+priv fn read_outline(mut r: Reader) -> FcmOutline fails { FcmError } {
     let tag = r.u32()?
     let count = r.u32()?
     if count > 2000000u32 { fail FcmError.Malformed { message: "outline segment count is too large" } }
@@ -245,7 +245,7 @@ fn read_outline(mut r: Reader) -> FcmOutline fails { FcmError } {
     }
 }
 
-fn read_path(mut r: Reader) -> FcmPath fails { FcmError } {
+priv fn read_path(mut r: Reader) -> FcmPath fails { FcmError } {
     let tool_len = r.u32()?
     if tool_len != 4u32 { fail FcmError.Malformed { message: "unexpected path tool length ${tool_len}" } }
     let tool = r.u32()?
@@ -265,7 +265,7 @@ fn read_path(mut r: Reader) -> FcmPath fails { FcmError } {
     FcmPath { tool, start: mut_start, outlines: move outlines, rhinestone_diameter, rhinestones: move rhinestones }
 }
 
-fn read_piece(mut r: Reader) -> FcmPiece fails { FcmError } {
+priv fn read_piece(mut r: Reader) -> FcmPiece fails { FcmError } {
     let _reserved = r.u32()?
     let _reserved2 = r.u32()?
     let width = r.u32()?
@@ -307,7 +307,7 @@ fn read_piece(mut r: Reader) -> FcmPiece fails { FcmError } {
     FcmPiece { width, height, transform, expansion_limit, reduction_limit, restrictions, label, paths: move paths }
 }
 
-fn read_generator(mut r: Reader) -> FcmGenerator fails { FcmError } {
+priv fn read_generator(mut r: Reader) -> FcmGenerator fails { FcmError } {
     let tag_bytes = r.take(4u64)?
     if tag_bytes[0] == 49u8 && tag_bytes[1] == 65u8 && tag_bytes[2] == 80u8 && tag_bytes[3] == 80u8 {
         let version = r.u32()?
@@ -394,11 +394,11 @@ pub fn parse(data: [u8]) -> FcmFile fails { FcmError } {
 
 // ---- writer ----
 
-fn push_i32(mut b: std.bytes.Bytes, v: i32) { b.push_u32_le(v.to_u32()) }
+priv fn push_i32(mut b: std.bytes.Bytes, v: i32) { b.push_u32_le(v.to_u32()) }
 
-fn push_f32(mut b: std.bytes.Bytes, v: f32) { b.push_u32_le(std.f32.to_bits(v)) }
+priv fn push_f32(mut b: std.bytes.Bytes, v: f32) { b.push_u32_le(std.f32.to_bits(v)) }
 
-fn push_u16_str(mut b: std.bytes.Bytes, s: str) {
+priv fn push_u16_str(mut b: std.bytes.Bytes, s: str) {
     let units: Vec<u16> = []
     for c in s.chars() {
         if c < 0x10000u32 {
@@ -414,16 +414,16 @@ fn push_u16_str(mut b: std.bytes.Bytes, s: str) {
     for i in 0..n { b.push_u16_le(units[i]) }
 }
 
-fn push_utf8_fixed(mut b: std.bytes.Bytes, s: str, width: u64) {
+priv fn push_utf8_fixed(mut b: std.bytes.Bytes, s: str, width: u64) {
     let raw = std.bytes.of_str(s)
     let n = std.num.min<u64>(raw.len(), width)
     for i in 0..n { b.push_byte(raw[i]) }
     for _ in n..width { b.push_byte(0u8) }
 }
 
-fn push_point(mut b: std.bytes.Bytes, p: FcmPoint) { push_i32(mut b, p.x); push_i32(mut b, p.y) }
+priv fn push_point(mut b: std.bytes.Bytes, p: FcmPoint) { push_i32(mut b, p.x); push_i32(mut b, p.y) }
 
-fn write_path(p: FcmPath, mut b: std.bytes.Bytes) {
+priv fn write_path(p: FcmPath, mut b: std.bytes.Bytes) {
     b.push_u32_le(4u32)
     b.push_u32_le(p.tool)
     b.push_u32_le(p.outlines.len().to_u32())
@@ -456,7 +456,7 @@ fn write_path(p: FcmPath, mut b: std.bytes.Bytes) {
     for rp in p.rhinestones { push_point(mut b, rp) }
 }
 
-fn write_piece(p: FcmPiece, mut b: std.bytes.Bytes) {
+priv fn write_piece(p: FcmPiece, mut b: std.bytes.Bytes) {
     b.push_u32_le(0u32)
     b.push_u32_le(0u32)
     b.push_u32_le(p.width)
@@ -558,7 +558,7 @@ const THUMBNAIL_ROW_BYTES: u64 = 12u64
 const THUMBNAIL_PIXELS: u64 = 1056u64
 const THUMBNAIL_TOTAL: u64 = 1118u64
 
-fn thumbnail_header() -> Vec<u8> {
+priv fn thumbnail_header() -> Vec<u8> {
     [
         0x42u8, 0x4du8, 0x5eu8, 0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x3eu8, 0x00u8,
         0x00u8, 0x00u8, 0x28u8, 0x00u8, 0x00u8, 0x00u8, 0x58u8, 0x00u8, 0x00u8, 0x00u8, 0x58u8, 0x00u8, 0x00u8, 0x00u8,
@@ -576,7 +576,7 @@ pub fn blank_thumbnail() -> Vec<u8> {
     out
 }
 
-fn thumb_set(mut px: Vec<u8>, x: i64, y: i64) {
+priv fn thumb_set(mut px: Vec<u8>, x: i64, y: i64) {
     if x < 0i64 || x >= 88i64 || y < 0i64 || y >= 88i64 { return }
     let row = 87i64 - y
     let idx = row.to_u64() * THUMBNAIL_ROW_BYTES + (x / 8i64).to_u64()
@@ -584,7 +584,7 @@ fn thumb_set(mut px: Vec<u8>, x: i64, y: i64) {
     px[idx] = px[idx] & (255u8 ^ (1u8 << bit))
 }
 
-fn thumb_line(mut px: Vec<u8>, x0: i64, y0: i64, x1: i64, y1: i64) {
+priv fn thumb_line(mut px: Vec<u8>, x0: i64, y0: i64, x1: i64, y1: i64) {
     let mut_x = x0
     let mut_y = y0
     let dx = if x1 >= x0 { x1 - x0 } else { x0 - x1 }
@@ -602,13 +602,13 @@ fn thumb_line(mut px: Vec<u8>, x0: i64, y0: i64, x1: i64, y1: i64) {
     }
 }
 
-fn thumb_conv(p: FcmPoint, a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64, min_x: i32, min_y: i32, scale: f64, off_x: f64, off_y: f64) -> (i64, i64) {
+priv fn thumb_conv(p: FcmPoint, a: f64, b: f64, c: f64, d: f64, tx: f64, ty: f64, min_x: i32, min_y: i32, scale: f64, off_x: f64, off_y: f64) -> (i64, i64) {
     let x = a * p.x.to_f64() + c * p.y.to_f64() + tx
     let y = b * p.x.to_f64() + d * p.y.to_f64() + ty
     (((x - min_x.to_f64()) * scale + off_x).to_i64(), ((y - min_y.to_f64()) * scale + off_y).to_i64())
 }
 
-fn thumbnail_from_pieces(pieces: [FcmPiece]) -> Vec<u8> {
+priv fn thumbnail_from_pieces(pieces: [FcmPiece]) -> Vec<u8> {
     let min_x: i32 = 2147483647i32
     let min_y: i32 = 2147483647i32
     let max_x: i32 = -2147483648i32
@@ -706,20 +706,20 @@ fn thumbnail_from_pieces(pieces: [FcmPiece]) -> Vec<u8> {
 
 // ---- model conversion ----
 
-fn mm_to_fcm(v: f64) -> i32 { std.f64.round(v * 100.0).to_i32() }
+priv fn mm_to_fcm(v: f64) -> i32 { std.f64.round(v * 100.0).to_i32() }
 
-fn fcm_to_mm(v: i32) -> f64 { v.to_f64() / 100.0 }
+priv fn fcm_to_mm(v: i32) -> f64 { v.to_f64() / 100.0 }
 
-fn tool_to_flags(tool: u8, closed: bool) -> u32 {
+priv fn tool_to_flags(tool: u8, closed: bool) -> u32 {
     let base: u32 = if tool == TOOL_DRAW { TOOL_DRAW_FLAG } else if tool == TOOL_EMBOSS { TOOL_EMBOSS_FLAG } else { TOOL_CUT_FLAG }
     if closed { base } else { base | PATH_OPEN }
 }
 
-fn flags_to_tool(flags: u32) -> u8 {
+priv fn flags_to_tool(flags: u32) -> u8 {
     if (flags & TOOL_EMBOSS_FLAG) != 0u32 { TOOL_EMBOSS } else if (flags & TOOL_DRAW_FLAG) != 0u32 { TOOL_DRAW } else { TOOL_CUT }
 }
 
-fn shape_minmax(s: Shape) -> (f64, f64, f64, f64) {
+priv fn shape_minmax(s: Shape) -> (f64, f64, f64, f64) {
     let min_x = s.start.x
     let min_y = s.start.y
     let max_x = s.start.x
@@ -843,7 +843,7 @@ pub fn from_shapes(shapes: [Shape], title: str, mat_w: f64, mat_h: f64) -> FcmFi
     FcmFile { header, cut, table: FcmTable { ids: move ids, pieces: move pieces } }
 }
 
-fn affine_fcm(t: Option<[f32; 6]>, p: FcmPoint) -> Point {
+priv fn affine_fcm(t: Option<[f32; 6]>, p: FcmPoint) -> Point {
     let v = t ?? [1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
     let x = v[0].to_f64() * p.x.to_f64() + v[2].to_f64() * p.y.to_f64() + v[4].to_f64() * 100.0
     let y = v[1].to_f64() * p.x.to_f64() + v[3].to_f64() * p.y.to_f64() + v[5].to_f64() * 100.0
