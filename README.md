@@ -25,7 +25,7 @@ The FCM reader/writer is checked against real files: parsing and re-encoding `li
 
 ## Install and run
 
-Cutline builds with Blood **0.0.21** and its first-party `ui`, `ui.app`, `ui.desktop` and `image` packages. Follow Blood's [Get started](https://github.com/anomalyco/blood#get-started) instructions once (Xcode Command Line Tools on macOS 15+ Apple Silicon; Clang/LLVM, Visual Studio Build Tools and PowerShell 7 on Windows 10/11).
+Cutline builds with Blood **0.0.21** and its first-party `ui`, `ui.app` and `image` packages. Follow Blood's [Get started](https://github.com/anomalyco/blood#get-started) instructions once (Xcode Command Line Tools on macOS 15+ Apple Silicon; Clang/LLVM, Visual Studio Build Tools and PowerShell 7 on Windows 10/11).
 
 Requires the repository's `mise.toml` tasks; `mise` is optional if you call `blood` directly.
 
@@ -57,7 +57,7 @@ On Windows the USB transport uses the in-box WinUSB API (`winusb.dll`) and needs
 
 ## How it is built
 
-Everything app-facing is Blood. The only C is a small platform shim for the USB device interface (`native/usb_mac.c`, `native/usb_win.c`, `native/usb_null.c`).
+Everything app-facing is Blood. The only C / Objective-C is a small platform shim for the USB device interface and native file panels (`native/`).
 
 | File | Role |
 |---|---|
@@ -69,7 +69,8 @@ Everything app-facing is Blood. The only C is a small platform shim for the USB 
 | `import_dxf.blood` | ASCII DXF importer |
 | `project.blood` | `.cutline` plain-text project format |
 | `usb.blood` | USB service, frame builder and response handling |
-| `native/` | IOKit (macOS) and WinUSB (Windows) transport shims |
+| `dialogs.blood` | Native open/save dialog wrappers |
+| `native/` | IOKit (macOS) and WinUSB (Windows) transport shims; AppKit and comdlg32 file panels |
 
 The FCM format implementation is ported from the MIT-licensed [open-fcm](https://github.com/markuryy/open-fcm) documentation and code by Markuryy, with credit also to justjanne's `fcmlib` and the [svg2fcm](https://github.com/Guernik/svg2fcm) samples used for verification.
 

@@ -15,7 +15,7 @@ Blood 0.0.21 project. The app, geometry, importers, FCM codec and USB protocol a
 - `model.blood` / `geom.blood`: shared geometry. Coordinates are millimetres, Y down, origin at mat top-left.
 - `fcm.blood`: binary FCM/VCM codec and model conversion. Keep parse bounds-checked.
 - `import_svg.blood` / `import_dxf.blood`: dependency-free importers.
-- `usb.blood` + `native/`: USB transport. Never send cutting, drawing, firmware or motion commands. Only probe/info and FCM transfer frames are allowed.
+- `usb.blood`, `dialogs.blood` + `native/`: USB transport and native file panels. Never send cutting, drawing, firmware or motion commands. Only probe/info and FCM transfer frames are allowed.
 
 ## Public repository rules
 

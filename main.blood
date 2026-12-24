@@ -239,15 +239,9 @@ fn set_device(mut s: State) needs { UsbSys } {
 
 // ---- file operations ----
 
-fn import_file(mut s: State) needs { std.sys.Fs, ui.desktop.Host } {
-    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
-        title: Option<str>.Some("Import a design")
-        allowed_extensions: ["svg", "dxf", "fcm", "cutline"].to_vec()
-    }) catch { _ => Option<Vec<str>>.None }
-    if picked is .None { return }
-    let paths = picked ?? []
-    if paths.len() == 0u64 { return }
-    let path = paths[0].clone()
+fn import_file(mut s: State) needs { std.sys.Fs, DialogSys } {
+    let path = open_dialog("Import a design", ["svg", "dxf", "fcm", "cutline"]) ?? ""
+    if path.is_empty() { return }
     if path.ends_with(".cutline") {
         open_project_at(mut s, path)
         return
@@ -332,28 +326,20 @@ fn open_project_at(mut s: State, path: str) needs { std.sys.Fs } {
     s.status = "Opened ${path}"
 }
 
-fn open_project_dialog(mut s: State) needs { std.sys.Fs, ui.desktop.Host } {
-    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
-        title: Option<str>.Some("Open a Cutline project")
-        allowed_extensions: ["cutline"].to_vec()
-    }) catch { _ => Option<Vec<str>>.None }
-    if picked is .Some(paths) {
-        if paths.len() > 0u64 { open_project_at(mut s, paths[0]) }
+fn open_project_dialog(mut s: State) needs { std.sys.Fs, DialogSys } {
+    if open_dialog("Open a Cutline project", ["cutline"]) is .Some(path) {
+        open_project_at(mut s, path)
     }
 }
 
-fn save_project(mut s: State, save_as: bool) needs { std.sys.Fs, ui.desktop.Host } {
+fn save_project(mut s: State, save_as: bool) needs { std.sys.Fs, DialogSys } {
     let path = if !save_as && !s.project_path.is_empty() {
         s.project_path.clone()
     } else {
-        let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions {
-            title: Option<str>.Some("Save Cutline project")
-            default_name: Option<str>.Some("design.cutline")
-            allowed_extensions: ["cutline"].to_vec()
-        }) catch { _ => Option<str>.None }
-        if picked is .Some(p) {
-            if p.ends_with(".cutline") { p.clone() } else { "${p}.cutline" }
-        } else { "" }
+        let picked = save_dialog("Save Cutline project", "design.cutline", ["cutline"]) ?? ""
+        if picked.is_empty() { "" }
+        else if picked.ends_with(".cutline") { picked.clone() }
+        else { "${picked}.cutline" }
     }
     if path.is_empty() { return }
     let text = encode_project(s.shapes, s.mat_w, s.mat_h)
@@ -364,15 +350,10 @@ fn save_project(mut s: State, save_as: bool) needs { std.sys.Fs, ui.desktop.Host
     s.status = "Saved $path"
 }
 
-fn export_fcm(mut s: State) needs { std.sys.Fs, ui.desktop.Host } {
+fn export_fcm(mut s: State) needs { std.sys.Fs, DialogSys } {
     if s.shapes.len() == 0u64 { s.status = "Add or import a design first"; return }
-    let picked = ui.desktop.save_file(ui.desktop.SaveFileOptions {
-        title: Option<str>.Some("Export FCM for ScanNCut")
-        default_name: Option<str>.Some("design.fcm")
-        allowed_extensions: ["fcm"].to_vec()
-    }) catch { _ => Option<str>.None }
-    if picked is .None { return }
-    let raw = picked ?? ""
+    let raw = save_dialog("Export FCM for ScanNCut", "design.fcm", ["fcm"]) ?? ""
+    if raw.is_empty() { return }
     let path = if raw.ends_with(".fcm") { raw.clone() } else { "${raw}.fcm" }
     let doc = from_shapes(s.shapes, "Cutline design", s.mat_w, s.mat_h)
     let bytes = encode(doc)
@@ -513,7 +494,7 @@ fn redo(mut s: State) {
     }
 }
 
-fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, ui.desktop.Host, UsbSys } {
+fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, UsbSys } {
     match msg {
         .Tool(t) => { s.tool = t; s.gesture = 0u8; s.preview = Option<Shape>.None; s.free_pts.clear() }
         .SetShapeTool(t) => {
@@ -695,11 +676,14 @@ fn tool_glyph(i: u64) -> str {
 }
 
 fn draw_top(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
-    let bar = v.style(ui.Style { bg: .Some(ui.Color.srgb(17u8, 20u8, 25u8, 1.0)), pad: ui.Insets.xy(18.0, 10.0), border_w: 0.0 })
+    // The window uses a full-size content view, so the left inset clears the macOS traffic lights
+    // and every control lives in one vertically centred row of the same height.
+    let bar = v.style(ui.Style { bg: .Some(ui.Color.srgb(17u8, 20u8, 25u8, 1.0)), pad: ui.Insets { left: 94.0, right: 18.0, top: 8.0, bottom: 8.0 }, border_w: 0.0 })
     v.row("top", ui.Box { h: .Fixed(56.0), style: bar, align: .Center, gap: 8.0 }) { mut v =>
-        v.text("brand", "CUTLINE", v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_BOLD), color: .Some(ui.Color.srgb(255u8, 105u8, 108u8, 1.0)) }))
-        v.text("sub", "ScanNCut studio", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) }))
-        v.spacer("gap", .Fixed(18.0), .Fixed(1.0))
+        v.row("brandrow", ui.Box { w: .Fixed(236.0), h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
+            v.text("brand", "CUTLINE", v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_BOLD), color: .Some(ui.Color.srgb(255u8, 105u8, 108u8, 1.0)) }))
+            v.text("sub", "ScanNCut studio", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) }))
+        }
         ui.kit.button(mut v, "new", "New", ui.kit.ButtonStyle { size: .Sm, radius: 8.0 }, .Dark, .NewProject)
         ui.kit.button(mut v, "open", "Open", ui.kit.ButtonStyle { size: .Sm, radius: 8.0 }, .Dark, .OpenProject)
         ui.kit.button(mut v, "import", "Import", ui.kit.ButtonStyle { size: .Sm, radius: 8.0 }, .Dark, .ImportFile)
@@ -711,7 +695,7 @@ fn draw_top(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
         v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
         let dev = if s.connected { "SDX1200 · USB · v${s.version}" } else { "No cutter" }
         v.text("dev", dev, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if s.connected { t.text } else { t.muted }) }))
-        ui.kit.button(mut v, "refresh", "↻", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, .Dark, .RefreshDevice)
+        ui.kit.button(mut v, "refresh", "Refresh", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, .Dark, .RefreshDevice)
         ui.kit.button(mut v, "send", "Send to cutter", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 8.0 }, .Dark, .SendToCutter)
     }
 }
@@ -877,18 +861,16 @@ pub fn main() -> u8 {
         std.sys.SystemStdio,
         std.sys.Clock.Live,
         ui.WindowHost,
-        ui.desktop.DesktopSys,
+        DialogSys,
         UsbSys,
     } {
-        provide { ui.desktop.Host.Live } {
-            let args = std.os.args()
-            let state = fresh_state()
-            if UsbSys.probe() == 1i32 { set_device(mut state) }
-            if args.len() > 0u64 && !args[0].starts_with("--") { open_project_at(mut state, args[0]) }
-            ui.run("Cutline", WIN_W, WIN_H, move state, draw, |mut s, move msg, move cmds| -> ui.Cmds<Msg> {
-                apply_msg(mut s, move msg)
-                move cmds
-            })
-        }
+        let args = std.os.args()
+        let state = fresh_state()
+        if UsbSys.probe() == 1i32 { set_device(mut state) }
+        if args.len() > 0u64 && !args[0].starts_with("--") { open_project_at(mut state, args[0]) }
+        ui.run("Cutline", WIN_W, WIN_H, move state, draw, |mut s, move msg, move cmds| -> ui.Cmds<Msg> {
+            apply_msg(mut s, move msg)
+            move cmds
+        })
     }
 }

@@ -1,0 +1,47 @@
+/// Native file dialogs. The platform C shim shows the OS panel; Blood handles the path.
+namespace cutline
+
+pub extern service DialogSys {
+    fn open(title: [u8], exts: [u8], mut out: [u8]) -> i32 = "cutline_dialog_open"
+    fn save(title: [u8], default_name: [u8], exts: [u8], mut out: [u8]) -> i32 = "cutline_dialog_save"
+}
+
+const DIALOG_PATH_CAP: u64 = 4096u64
+
+fn ext_csv(exts: [str]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(64u64)
+    let first = true
+    for e in exts {
+        if !first { b.push_byte(44u8) }
+        b.push_str(e)
+        first = false
+    }
+    std.bytes.Bytes.into_vec(b)
+}
+
+fn path_from(buf: std.bytes.Bytes) -> Option<str> {
+    let n = 0u64
+    while n < buf.len() && buf.byte(n) != 0u8 { n += 1u64 }
+    if n == 0u64 { return Option<str>.None }
+    let s = buf.to_str_range(0u64, n) catch { std.Malformed { .. } => return Option<str>.None }
+    Option<str>.Some(s.clone())
+}
+
+pub fn open_dialog(title: str, exts: [str]) -> Option<str> needs { DialogSys } {
+    let t = std.bytes.of_str(title)
+    let e = ext_csv(exts)
+    let out = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
+    let rc = DialogSys.open(t, e, mut out.slice_mut(0u64, DIALOG_PATH_CAP))
+    if rc != 1 { return Option<str>.None }
+    path_from(out)
+}
+
+pub fn save_dialog(title: str, default_name: str, exts: [str]) -> Option<str> needs { DialogSys } {
+    let t = std.bytes.of_str(title)
+    let d = std.bytes.of_str(default_name)
+    let e = ext_csv(exts)
+    let out = std.bytes.Bytes.zeroed(DIALOG_PATH_CAP)
+    let rc = DialogSys.save(t, d, e, mut out.slice_mut(0u64, DIALOG_PATH_CAP))
+    if rc != 1 { return Option<str>.None }
+    path_from(out)
+}
