@@ -46,6 +46,7 @@ priv enum Msg {
     SaveProject
     ExportFcm
     SendToCutter
+    SendAgain
     RefreshDevice
     NewProject
 }
@@ -99,6 +100,7 @@ priv struct State {
     status: str = "Ready"
     device_message: str = ""
     device_ok: bool = false
+    sent_clean: bool = false
 }
 
 priv fn fmt_mm(v: f64) -> str {
@@ -125,6 +127,7 @@ priv fn snapshot(s: State) -> Snapshot {
 }
 
 priv fn push_undo(mut s: State) {
+    s.sent_clean = false
     s.undo.push(snapshot(s))
     if s.undo.len() > 64u64 {
         let kept: Vec<Snapshot> = []
@@ -550,14 +553,21 @@ priv fn export_fcm(mut s: State) needs { std.sys.Fs, DialogSys } {
     s.status = "Exported FCM to $path"
 }
 
-priv fn send_to_cutter(mut s: State) needs { UsbSys } {
+priv fn send_to_cutter(mut s: State, force: bool) needs { UsbSys } {
     if !has_drawable(s) { s.status = "Add or import a design first"; return }
+    if s.sent_clean && !force {
+        s.status = "Already sent to the cutter. Change the design, or use Send again to add another copy."
+        s.device_message = "Already sent. Use Send again to add another copy on the cutter."
+        s.device_ok = false
+        return
+    }
     let doc = from_shapes(s.shapes, "Cutline design", s.cut_width(), s.cut_height(), s.mat_id)
     let bytes = encode(doc)
     let result = send_fcm(bytes, "Cutline design")
     s.device_ok = result.ok
     s.device_message = result.message.clone()
     s.status = result.message.clone()
+    if result.ok { s.sent_clean = true }
 }
 
 // ---- input handling ----
@@ -824,6 +834,7 @@ priv fn undo(mut s: State) {
         s.gesture = 0u8
         s.free_pts.clear()
         s.drag_orig.clear()
+        s.sent_clean = false
         s.dirty = true
         s.status = "Undo"
     }
@@ -839,6 +850,7 @@ priv fn redo(mut s: State) {
         s.gesture = 0u8
         s.free_pts.clear()
         s.drag_orig.clear()
+        s.sent_clean = false
         s.dirty = true
         s.status = "Redo"
     }
@@ -901,6 +913,7 @@ priv fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, Us
                 s.cut_right = mats[i].cut_right
                 s.cut_bottom = mats[i].cut_bottom
                 s.mat_id = mats[i].mat_id
+                s.sent_clean = false
                 fit_view(mut s)
                 s.status = "Mat: ${mats[i].name} · cut area ${fmt_mm(s.cut_width())} × ${fmt_mm(s.cut_height())} mm"
             }
@@ -939,7 +952,8 @@ priv fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, Us
         .OpenProject => open_project_dialog(mut s)
         .SaveProject => save_project(mut s, false)
         .ExportFcm => export_fcm(mut s)
-        .SendToCutter => send_to_cutter(mut s)
+        .SendToCutter => send_to_cutter(mut s, false)
+        .SendAgain => send_to_cutter(mut s, true)
         .RefreshDevice => set_device(mut s)
         .NewProject => {
             if s.shapes.len() > 0u64 { push_undo(mut s) }
@@ -947,6 +961,7 @@ priv fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, Us
             s.selected.clear()
             s.next_id = 1u64
             s.project_path = ""
+            s.sent_clean = false
             s.dirty = false
             s.status = "New project"
         }
@@ -1231,7 +1246,11 @@ priv fn draw_top(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
         let dev = if s.connected { "SDX1200 · USB · v${s.version}" } else if s.usb_state == 2u8 { "SDX1200 · driver needed" } else if s.usb_state == 3u8 { "SDX1200 · check USB" } else { "No cutter" }
         v.text("dev", dev, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if s.connected { t.text } else { t.muted }) }))
         ui.kit.button(mut v, "refresh", "Refresh", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, .Dark, .RefreshDevice)
-        ui.kit.button(mut v, "send", "Send to cutter", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 8.0 }, .Dark, .SendToCutter)
+        if s.sent_clean {
+            ui.kit.button(mut v, "send", "Sent ✓", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, .Dark, .SendToCutter)
+        } else {
+            ui.kit.button(mut v, "send", "Send to cutter", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 8.0 }, .Dark, .SendToCutter)
+        }
     }
 }
 
@@ -1325,6 +1344,13 @@ priv fn draw_right(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             if !s.device_message.is_empty() {
                 let mc = if s.device_ok { ui.Color.srgb(120u8, 220u8, 160u8, 1.0) } else { ui.Color.srgb(255u8, 170u8, 110u8, 1.0) }
                 v.text("devmsg", s.device_message, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(mc) }))
+            }
+            if s.sent_clean {
+                v.row("resend_row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    v.text("resend_note", "Each send adds another pattern on the cutter.", meta)
+                    v.space()
+                    ui.kit.button(mut v, "again", "Send again", ui.kit.ButtonStyle { size: .Sm, radius: 7.0 }, .Dark, .SendAgain)
+                }
             }
         }
         v.row("layers_head", ui.Box { align: .Center }) { mut v =>

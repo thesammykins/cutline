@@ -18,7 +18,7 @@ Cutline is a **v0.3 preview**. It is usable today for vector design and FCM expo
 | Export | CanvasWorkspace-style single-piece FCM with grouped paths, correct cuttable-area page size, transform units, thumbnail and piece/outline data; `.cutline` project files |
 | Layers | Flat object list with visibility and selection |
 | Device | USB detection and identification of a connected ScanNCut on macOS and Windows. On Windows it distinguishes "no cutter" from "cutter found, driver needed"; see [Windows USB notes](docs/USB_WINDOWS.md) |
-| Send to cutter | Experimental. The app builds and sends Brother's `@BCCL EXECUTE FUNCTION=FCMDOWNLOAD` frame with the raw FCM and reads until a `COMPLETE` reply. Windows hardware transfer confirmation is still open; see [USB protocol](docs/USB_PROTOCOL.md) |
+| Send to cutter | Experimental. The app builds and sends Brother's `@BCCL EXECUTE FUNCTION=FCMDOWNLOAD` frame with the raw FCM and reads until a `COMPLETE` reply. After a successful send the button becomes Sent and further sends are blocked until the design changes or Send again is chosen, since each send adds another pattern/layer on the cutter. See [USB protocol](docs/USB_PROTOCOL.md) |
 | Not yet | Text, raster image tracing, SVG text, DXF bulges/splines, rhinestones, seam allowance, print-to-cut registration marks, pattern library, custom roll lengths/large tiling, Wi-Fi transfer, CWPRJ import, arbitrary line patterns |
 
 The FCM reader/writer is checked against real files: parsing and re-encoding `line_cut_REFERENCE.fcm` from `svg2fcm` and the supplied CanvasWorkspace `bninja logo.fcm` are byte-identical, and newly built FCMs survive an encode → parse → shape round trip with exact millimetre coordinates. See [FCM compatibility notes](docs/FCM_COMPAT.md).

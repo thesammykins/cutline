@@ -49,6 +49,10 @@ with `REASON=SUCCESS` (or no `REASON`).
 - `usb.blood` `build_fcm_frame()` builds the `@BCCL` frame above.
 - `usb.blood` `send_fcm()` writes it, then reads up to 16 × 800 ms chunks and parses the
   reply text for `COMPLETE`/`REASON=SUCCESS`.
+- The cutter accumulates transfers: sending again adds objects/layers on the cutter side.
+  Cutline therefore marks a successful send, changes the top action to `Sent ✓`, blocks
+  accidental repeat sends, and exposes an explicit **Send again** button. Any design edit
+  re-enables normal sending.
 - `native/usb_win.c` opens the interface with `FILE_FLAG_OVERLAPPED` (required by
   `WinUsb_Initialize`) and performs synchronous WinUSB pipe calls with `NULL` overlapped.
 - `native/usb_mac.c` uses the same frame/response code through IOKit.

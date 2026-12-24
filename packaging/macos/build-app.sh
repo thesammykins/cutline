@@ -6,7 +6,7 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 APP_NAME="Cutline"
-VERSION="0.3.1"
+VERSION="0.3.2"
 
 BIN="${1:-$REPO_ROOT/target/cutline}"
 PLIST="$SCRIPT_DIR/Info.plist"
