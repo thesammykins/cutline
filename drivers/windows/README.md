@@ -8,62 +8,81 @@ Cutline talks to the ScanNCut through WinUSB, using the same device interface GU
 
 On a stock Windows PC the cutter is present on USB but has no WinUSB driver bound, so Brother's GUID does not exist and no app can open it. Cutline reports that as **"driver needed"** (probe result `2`). Binding a driver that sets `DeviceInterfaceGUIDs` to the GUID above fixes it.
 
-## Option 1: install official CanvasWorkspace once (easiest, signed)
+## Option 1: install official CanvasWorkspace once (recommended, signed by Brother)
 
-Brother's Windows package ships a signed WinUSB driver (`Driver/brsc318.inf` + `brsc318.cat`, installed with its `dpinst` helper). Install CanvasWorkspace and let it install its driver, or point Device Manager at Brother's `Driver` folder. Once the cutter is detected, Cutline works without CanvasWorkspace running.
+Brother's Windows package ships a signed WinUSB driver (`Driver/brsc318.inf` + `brsc318.cat`). Install CanvasWorkspace and let it install its driver, or point Device Manager at Brother's `Driver` folder. Once the cutter is detected, Cutline works without CanvasWorkspace running.
 
 This uses Brother's signed package and is the most reliable path on Windows 11 with Secure Boot enabled. Do not copy Brother's INF/cat/Driver files into this repository or into a Cutline release.
 
-## Option 2: Cutline's own INF
+## Option 2: Cutline's signed release driver package
 
-`cutline-scanncut.inf` is our own WinUSB INF for `USB\VID_04F9&PID_210F`. It includes `winusb.inf` / `Needs=WINUSB.NT` and sets the same interface GUID. It uses only the in-box `winusb.sys`.
+The Windows zip published on the Cutline releases page contains:
 
-Run from an Administrator PowerShell in this folder:
+```text
+cutline.exe
+cutline.ico
+cutline-scanncut.inf
+cutline-scanncut.cat
+cutline-signing.cer
+install-driver.ps1
+README.md
+```
+
+Run from an Administrator PowerShell in the extracted folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install-driver.ps1
 ```
 
-The script self-elevates through UAC, runs:
+The script:
 
-```powershell
-pnputil /add-driver .\cutline-scanncut.inf /install
-pnputil /scan-devices
-pnputil /restart-device <instance id>   # only when a USB\VID_04F9&PID_210F device is present
-```
+1. Shows the release certificate's subject and thumbprint and asks for consent before adding `cutline-signing.cer` to `LocalMachine\Root` and `LocalMachine\TrustedPublisher`. Answer `N` to cancel without changing anything.
+2. Runs `pnputil /add-driver .\cutline-scanncut.inf /install` (the INF names `cutline-scanncut.cat`), then `pnputil /scan-devices`.
+3. Restarts a present `USB\VID_04F9&PID_210F` device if one is found.
 
 Then press **Refresh** in Cutline.
 
-Manual path if you prefer Device Manager: **Update driver → Browse my computer → Let me pick → Have Disk**, choose `cutline-scanncut.inf`. It installs under **Universal Serial Bus devices** as "Brother ScanNCut (Cutline WinUSB)".
+### How the release signing works
 
-### Driver signing: what actually happens
+- `.github/workflows/build.yml` runs `packaging/windows/sign-driver.ps1` on the Windows runner.
+- Inf2Cat creates `cutline-scanncut.cat` for `10_VB_X64` and `10_VB_ARM64`. SignTool signs it with a certificate generated for that build.
+- Only the public certificate is exported as `cutline-signing.cer`. The private key is deleted from the runner and is not saved in the repository or release.
+- Keeping the trusted certificate in the Windows stores lets Windows validate the catalog when `winusb.sys` (already Microsoft-signed) is bound. The certificate is unique to that package; the installer does not disable Secure Boot or driver signature enforcement.
+- To remove the certificate later, run the `certutil -delstore` commands printed by the installer, or delete it from `certlm.msc` under Trusted Root Certification Authorities and Trusted Publishers.
 
-The INF in this folder is **unsigned** and has no signed catalog yet. Stock Windows 10/11 with driver signature enforcement rejects unsigned driver packages. Expect one of:
+This is a self-signed, release-specific publisher certificate, not a CA-verified or Microsoft-signed driver submission. If you are not comfortable trusting it, use Option 1.
 
-- `0xE000022F` — "The third-party INF does not contain digital signature information."
-- `0x800B0100` / `0x800B0109` — signature missing, or the signing chain is not trusted.
+### Building the signed package from source
 
-A missing or invalid catalog can also make `pnputil` stop before installing. The script reports the exit code and does **not** disable Secure Boot or signature enforcement. Respond in one of these ways:
+An unsigned source checkout will be rejected by Windows with `0xE000022F` (`-536870353`). To create and sign a package locally on Windows you need the Windows 11 SDK and WDK (for `Inf2Cat.exe` and `signtool.exe`) and an Administrator PowerShell:
 
-1. **Use Option 1** (Brother's signed driver once). This is the supported route for ordinary users and for Windows 11 with Secure Boot on.
-2. **Sign the package for release.** With the WDK, uncomment `CatalogFile = cutline-scanncut.cat` in the INF, run `Inf2Cat /driver:<folder> /os:10_X64,11_X64,10_ARM64,11_ARM64`, then sign the `.cat` with `signtool` (attestation/WHQL for distribution, or a test certificate for internal use). A properly signed package installs with the normal UAC prompt.
-3. **Development machine only.** Enable test signing (`bcdedit /set testsigning on`, reboot; Secure Boot may need to be off or a test certificate enrolled) or boot once with **Disable driver signature enforcement** from Advanced Startup. Remove test signing afterwards with `bcdedit /deletevalue testsigning` and a reboot. Do not ask end users to disable these protections.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\packaging\windows\sign-driver.ps1
+```
 
-If you only need a quick local test and have a Windows SDK, the test-sign route is: generate a self-signed code-signing cert, export/import it to `Trusted Root` and `Trusted Publishers`, run `Inf2Cat`, then `signtool sign /fd SHA256 /a cutline-scanncut.cat`.
+The output appears in `dist\driver\` and contains the catalog plus the public certificate for `install-driver.ps1`. Add `-VerifyInstall` to import the certificate into the local machine stores, run `signtool verify /pa`, stage the package with `pnputil`, then remove the package and certificate again (CI uses this as its proof on Windows Server 2025).
+
+To sign with a CA-issued PFX instead of the generated certificate, pass `-PfxPath <file.pfx> -PfxPassword <password>`; no `.cer` is exported in that case, and Windows must already trust the certificate or show its normal publisher prompt.
+
+### Manual path
+
+If you prefer Device Manager: first consent to the certificate (run `install-driver.ps1` once and cancel after the certificate step, or import `cutline-signing.cer` with `certlm.msc` into both stores), then **Update driver → Browse my computer → Let me pick → Have Disk** and choose `cutline-scanncut.inf`. It installs under **Universal Serial Bus devices** as "Brother ScanNCut (Cutline WinUSB)".
 
 ## Option 3: Zadig fallback (with caveat)
 
-[Zadig](https://zadig.akeo.ie/) can bind WinUSB to `USB\VID_04F9&PID_210F` when you cannot install CanvasWorkspace or sign our package. Pick the device by VID/PID, choose **WinUSB**, and install.
+[Zadig](https://zadig.akeo.ie/) can bind WinUSB to `USB\VID_04F9&PID_210F` when you cannot install CanvasWorkspace or do not want to trust Cutline's release certificate. Pick the device by VID/PID, choose **WinUSB**, and install.
 
-Caveat: Zadig's generated INF usually registers its own device interface GUID, not Brother's `{10CCDC29-3219-4D95-820A-5C22B46B22E2}`. Cutline looks for Brother's GUID first and then tries opening the raw `GUID_DEVINTERFACE_USB_DEVICE` path with WinUSB (untested with Zadig on real hardware); checking the path is not guaranteed to work because WinUSB's interface is normally opened through the GUID registered by its INF. If your Zadig version lets you set a custom device interface GUID, use `{10CCDC29-3219-4D95-820A-5C22B46B22E2}`. Otherwise prefer Option 1 or 2.
+Caveat: Zadig's generated INF usually registers its own device interface GUID, not Brother's `{10CCDC29-3219-4D95-820A-5C22B46B22E2}`. Cutline looks for Brother's GUID first and then tries opening the raw `GUID_DEVINTERFACE_USB_DEVICE` path with WinUSB (unverified with Zadig on real hardware). If your Zadig version lets you set a custom device interface GUID, use `{10CCDC29-3219-4D95-820A-5C22B46B22E2}`. Otherwise prefer Option 1 or 2.
 
 ## Switching back or removing the driver
 
 - To go back to Brother's driver, rerun CanvasWorkspace's driver install (or Device Manager → Update driver → Brother's `Driver` folder).
 - To remove Cutline's package, list driver packages with `pnputil /enum-drivers`, find the `oemNN.inf` entry whose provider is Cutline and whose class is `USBDevice`, then run `pnputil /delete-driver oemNN.inf /uninstall /force` as Administrator and replug the cutter. Check the provider and original file name before deleting anything.
+- Remove the release certificate from Trusted Root and Trusted Publishers if you no longer want to trust it (the installer prints the exact thumbprint and commands).
 
 ## Limits of this package
 
-- The INF follows Microsoft's universal WinUSB INF template (x64 and ARM64, Windows 10/11) but has not been installed or verified on real Windows hardware here; it is unsigned, so stock Windows 11 will reject it until a signed catalog is produced.
+- The INF follows Microsoft's universal WinUSB INF template (x64 and ARM64, Windows 10/11). CI verifies on Windows Server 2025 that Inf2Cat + signtool produce a catalog that `signtool verify /pa` accepts and `pnputil /add-driver /install` stages after the certificate is trusted. It has not been tested with a physical ScanNCut on Windows here.
 - It binds only `USB\VID_04F9&PID_210F`; other ScanNCut models need their own PID entry.
 - It does not modify firmware, flash anything or copy Brother software.
+- The release certificate is self-signed and unique per build; it is not a publicly trusted publisher identity and does not give `cutline.exe` a CA signature.

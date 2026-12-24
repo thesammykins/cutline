@@ -4,10 +4,11 @@
 ; device interface GUID Brother's own brsc318.inf uses. It contains no Brother
 ; binaries and does not copy or modify Brother's driver package.
 ;
-; This file is unsigned. Stock Windows 10/11 with driver signature enforcement
-; rejects unsigned driver packages (0xE000022F: "The third-party INF does not
-; contain digital signature information"). See README.md for the install
-; options and the catalog-signing path.
+; Release zips contain a signed cutline-scanncut.cat and the public
+; cutline-signing.cer created by packaging/windows/sign-driver.ps1 (or a
+; CA-issued signing certificate when one is configured). An unsigned copy
+; straight from the source tree is rejected by stock Windows 10/11 with
+; 0xE000022F; see README.md.
 
 [Version]
 Signature  = "$Windows NT$"
@@ -16,9 +17,7 @@ ClassGUID  = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
 Provider   = %ManufacturerName%
 DriverVer  = 12/24/2026,1.0.0.0
 PnpLockdown = 1
-; Uncomment this after generating and signing a catalog with the WDK tools
-; (Inf2Cat + signtool); the production package needs the signed .cat.
-; CatalogFile = cutline-scanncut.cat
+CatalogFile = cutline-scanncut.cat
 
 [Manufacturer]
 %ManufacturerName% = Cutline, NTamd64, NTarm64

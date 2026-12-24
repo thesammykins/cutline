@@ -11,12 +11,13 @@ a normal build needs no ImageMagick, Python or icon tooling. ImageMagick 7
 | `icon/source.png` | 1024×1024 RGBA master app icon (rendered from `icon/source.svg`) |
 | `icon/source.svg` | Editable vector master of the app icon |
 | `icon/build-icons.sh` | Regenerates `macos/Cutline.icns` and `windows/cutline.ico` from `source.png` |
-| `macos/Info.plist` | macOS bundle metadata (Cutline 0.2.0, `com.cutline.app`, macOS 15+) |
+| `macos/Info.plist` | macOS bundle metadata (Cutline 0.2.1, `com.cutline.app`, macOS 15+) |
 | `macos/Cutline.icns` | Ready-to-use macOS icon (iconset + `iconutil`) |
 | `macos/build-app.sh` | Builds `dist/Cutline.app` and `dist/cutline-macos-arm64.zip` |
 | `windows/cutline.ico` | Multi-resolution Windows icon |
 | `windows/cutline.rc` | Windows resource script: icon plus version info |
 | `windows/make-resource.ps1` | Locates `llvm-rc` and compiles `cutline.rc` to `cutline.res` |
+| `windows/sign-driver.ps1` | Runs Inf2Cat/SignTool to create the signed WinUSB driver package in `dist\driver` |
 
 ## Regenerating the icons
 
@@ -46,7 +47,7 @@ Measured on the checked-in assets:
 `Info.plist` keys: `CFBundleName`/`CFBundleDisplayName` `Cutline`,
 `CFBundleIdentifier` `com.cutline.app`, `CFBundleExecutable` `Cutline`,
 `CFBundleIconFile` `Cutline`, `CFBundlePackageType` `APPL`,
-`CFBundleShortVersionString`/`CFBundleVersion` `0.2.0`,
+`CFBundleShortVersionString`/`CFBundleVersion` `0.2.1`,
 `LSMinimumSystemVersion` `15.0`, `NSHighResolutionCapable` `true`,
 `CFBundleInfoDictionaryVersion` `6.0`, `NSHumanReadableCopyright`.
 
@@ -98,7 +99,7 @@ Any release job that attaches assets should upload
 
 `cutline.ico` contains nine frames: 16, 20, 24, 32, 40, 48, 64, 128 and 256 px.
 `cutline.rc` binds it as `IDI_ICON1 ICON "cutline.ico"` and adds a `VERSIONINFO`
-block (Cutline 0.2.0, product name, original filename `cutline.exe`).
+block (Cutline 0.2.1, product name, original filename `cutline.exe`).
 `packaging/windows/cutline.res` is a build artifact and is gitignored.
 
 Compile the resource with LLVM's resource compiler:
@@ -122,7 +123,7 @@ llvm-rc /fo cutline.res cutline.rc
 Windows Explorer shows an application icon and version strings for
 `cutline.exe` only when a compiled `cutline.res` is linked into the
 executable. Blood 0.0.21 rejects file paths in `Link.ld_flags`, so Cutline
-v0.2 ships `cutline.ico` alongside `cutline.exe` instead (macOS uses the full
+v0.2.1 ships `cutline.ico` alongside `cutline.exe` instead (macOS uses the full
 `Cutline.app` bundle and its `.icns`). `cutline.rc` and
 `packaging/windows/make-resource.ps1` are included so a future release or a
 custom build can compile the resource with `llvm-rc` once Blood exposes a
@@ -131,12 +132,17 @@ can be assigned to a shortcut or used by an installer.
 
 ### CI steps (`build.yml`, Windows job)
 
+The workflow signs the driver package before zipping it (see `drivers/windows/README.md`):
+
 ```yaml
+      - name: Build and sign driver package
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\sign-driver.ps1 -VerifyInstall
       - name: Stage Windows package
         shell: pwsh
         run: |
           Copy-Item packaging\windows\cutline.ico dist\cutline.ico
-          Compress-Archive -Path dist\cutline.exe,dist\cutline.ico,drivers\windows\* `
+          Compress-Archive -Path dist\cutline.exe,dist\cutline.ico,dist\driver\* `
             -DestinationPath dist\cutline-windows-x86_64.zip -Force
 ```
 
@@ -154,5 +160,5 @@ can be assigned to a shortcut or used by an installer.
 | `unzip dist/cutline-macos-arm64.zip` then `codesign --verify` | passes; `Contents/MacOS/Cutline` keeps mode `755` |
 
 Not verified locally: compiling `cutline.rc` needs `llvm-rc` on Windows;
-Cutline v0.2 does not link the `.res` because Blood 0.0.21 refuses file paths
+Cutline v0.2.1 does not link the `.res` because Blood 0.0.21 refuses file paths
 in `ld_flags`. The checked-in `.ico` is shipped beside the executable instead.

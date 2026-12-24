@@ -50,9 +50,12 @@ blood build cutline.main -o target/cutline
 
 The ScanNCut's vendor USB interface does not appear under Brother's WinUSB interface GUID until a WinUSB driver is bound to it. If CanvasWorkspace has never been installed on that Windows PC, Cutline now detects the physical cutter and shows **ScanNCut found — driver needed** instead of "No cutter".
 
-The fix is to install Brother's official CanvasWorkspace once; it installs Brother's signed WinUSB driver, after which Cutline works without CanvasWorkspace running. Reconnect USB and press **Refresh** after the driver is installed.
+There are two ways to bind the driver:
 
-Cutline also ships an unsigned WinUSB INF and installer under `drivers/windows/`. On stock Windows 10/11 that installer fails with **exit code -536870353 (`0xE000022F`)** because Windows rejects unsigned driver packages. That is expected; use Brother's signed driver unless you are deliberately signing the INF or testing on a development machine with driver signature enforcement relaxed. See [Windows USB notes](docs/USB_WINDOWS.md) and [the driver README](drivers/windows/README.md).
+1. **Brother's official CanvasWorkspace (recommended, signed).** Install it once; it installs Brother's signed WinUSB driver, after which Cutline works without CanvasWorkspace running.
+2. **Cutline's signed release driver package.** The Windows zip includes `cutline-scanncut.inf`, a signed `cutline-scanncut.cat`, a release-specific `cutline-signing.cer` and `install-driver.ps1`. Run `install-driver.ps1` as Administrator; it asks for consent before adding the public certificate to `LocalMachine\Root` and `LocalMachine\TrustedPublisher`, then installs the driver with `pnputil`. The private key is discarded after signing. This is a self-signed per-release certificate, not a CA-verified publisher identity, so use CanvasWorkspace instead if you do not want to trust it.
+
+Reconnect USB and press **Refresh** after the driver is installed. An unsigned copy from the source tree is rejected with **exit code -536870353 (`0xE000022F`)**; use the release zip, or build the signed package on Windows with `packaging/windows/sign-driver.ps1`. See [Windows USB notes](docs/USB_WINDOWS.md) and [the driver README](drivers/windows/README.md).
 
 ## Using Cutline
 
@@ -80,8 +83,8 @@ Everything app-facing is Blood. The only C / Objective-C is a small platform shi
 | `usb.blood` | USB service, device states, frame builder and response handling |
 | `dialogs.blood` | Native open/save dialog wrappers |
 | `native/` | IOKit (macOS) and WinUSB (Windows) transport shims; AppKit and comdlg32 file panels |
-| `drivers/windows/` | Optional unsigned WinUSB INF + installer + driver notes |
-| `packaging/` | App icon masters, `.icns`/`.ico`, macOS `Cutline.app` builder and Windows resource files |
+| `drivers/windows/` | WinUSB INF, consent-based installer and driver notes |
+| `packaging/` | App icon masters, `.icns`/`.ico`, macOS `Cutline.app` builder, Windows resource and driver-signing scripts |
 | `docs/MATS.md`, `docs/USB_WINDOWS.md` | Verified mat sizes/margins and Windows USB findings |
 
 The FCM format implementation is ported from the MIT-licensed [open-fcm](https://github.com/markuryy/open-fcm) documentation and code by Markuryy, with credit also to justjanne's `fcmlib` and the [svg2fcm](https://github.com/Guernik/svg2fcm) samples used for verification.

@@ -7,10 +7,13 @@
     Runs pnputil /add-driver <inf> /install as administrator, then asks Windows to
     rescan USB and restarts a present USB\VID_04F9&PID_210F device if one exists.
 
-    The INF is unsigned and uses only Microsoft's in-box winusb.sys. Stock
-    Windows 10/11 with driver signature enforcement will reject it with
-    0xE000022F or 0x800B0100. This script does not disable Secure Boot or driver
-    signature enforcement; it reports the failure and points at README.md.
+    Release zips contain cutline-scanncut.cat signed by Cutline's release-specific
+    certificate. The first run asks for consent to add the matching public
+    certificate (cutline-signing.cer) to LocalMachine\Root and
+    LocalMachine\TrustedPublisher so Windows accepts the catalog. The private key
+    was discarded after signing. This script does not disable Secure Boot or driver
+    signature enforcement. If you would rather not trust a self-signed release
+    certificate, cancel and install Brother's official CanvasWorkspace driver once.
 
 .PARAMETER FromElevated
     Internal switch used when the script relaunches itself through UAC.
@@ -78,6 +81,44 @@ if (-not (Test-Path -LiteralPath $script:pnputil)) {
     exit 1
 }
 
+$cat = Join-Path $PSScriptRoot 'cutline-scanncut.cat'
+if (-not (Test-Path -LiteralPath $cat)) {
+    Write-Host "Could not find the signed catalog cutline-scanncut.cat next to this script ($cat)."
+    Write-Host 'Download the Windows zip from a Cutline release, or build the signed package on Windows with:'
+    Write-Host '  powershell -ExecutionPolicy Bypass -File packaging\windows\sign-driver.ps1'
+    if ($FromElevated) { Read-Host 'Press Enter to close' }
+    exit 1
+}
+
+$cer = Join-Path $PSScriptRoot 'cutline-signing.cer'
+if (Test-Path -LiteralPath $cer) {
+    $publicCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($cer)
+    $thumbprint = $publicCert.Thumbprint
+    $inRoot = Test-Path -LiteralPath ("Cert:\LocalMachine\Root\" + $thumbprint)
+    $inPublisher = Test-Path -LiteralPath ("Cert:\LocalMachine\TrustedPublisher\" + $thumbprint)
+    if (-not ($inRoot -and $inPublisher)) {
+        Write-Host ''
+        Write-Host 'This driver package is signed by a Cutline release certificate:'
+        Write-Host "  Subject:    $($publicCert.Subject)"
+        Write-Host "  Thumbprint: $thumbprint"
+        Write-Host 'Windows does not trust this release-specific certificate yet.'
+        Write-Host 'To install the driver, it must be added to LocalMachine\Root and LocalMachine\TrustedPublisher.'
+        Write-Host 'The matching private key was discarded after signing and cannot be reused by anyone.'
+        Write-Host 'If you do not want to trust a self-signed release certificate, answer N and install'
+        Write-Host "Brother's official CanvasWorkspace driver once instead."
+        $answer = Read-Host 'Trust this certificate and continue? [y/N]'
+        if ($answer -notmatch '^(?i:y|yes)$') {
+            Write-Host 'Cancelled; nothing was changed.'
+            if ($FromElevated) { Read-Host 'Press Enter to close' }
+            exit 1
+        }
+        Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
+        Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher' | Out-Null
+        Write-Host 'Certificate added to Root and TrustedPublisher.'
+        Write-Host "To remove it later: certutil -delstore Root $thumbprint ; certutil -delstore TrustedPublisher $thumbprint"
+    }
+}
+
 Write-Host "Adding driver package from: $inf"
 $add = Invoke-Pnputil -Arguments @('/add-driver', $inf, '/install')
 $add.Lines | ForEach-Object { Write-Host $_ }
@@ -89,12 +130,10 @@ if ($add.ExitCode -ne 0) {
     Write-Host "pnputil failed with exit code $code ($hex)."
     if (($code -band 0xFFFFFFFF) -eq 0xE000022F) {
         Write-Host ''
-        Write-Host 'Windows rejected this INF because it is not digitally signed (0xE000022F).'
-        Write-Host "This is expected on stock Windows 10/11 and is not a Cutline bug. The recommended fix is:"
-        Write-Host "  1. Install Brother's official CanvasWorkspace for Windows once. It installs Brother's signed WinUSB driver."
-        Write-Host '  2. Close CanvasWorkspace, return to Cutline and press Refresh. CanvasWorkspace does not need to keep running.'
-        Write-Host '  3. Developer-only alternatives: sign this INF with a test/attestation certificate, or boot with'
-        Write-Host '     "Disable driver signature enforcement" for one session and run this script again.'
+        Write-Host 'Windows rejected this driver package as not digitally signed (0xE000022F).'
+        Write-Host 'This package needs cutline-scanncut.cat signed by Cutline and its matching cutline-signing.cer.'
+        Write-Host 'If you are using a release zip and the catalog exists, check that you consented to trust the certificate.'
+        Write-Host "Alternatively install Brother's official CanvasWorkspace for Windows once; it installs Brother's signed WinUSB driver."
         Write-Host 'See drivers/windows/README.md for details.'
     } else {
         Write-Host 'Common causes:'
