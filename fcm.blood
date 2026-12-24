@@ -10,6 +10,7 @@ pub const PATH_OPEN: u32 = 0x0001u32
 pub const TOOL_CUT_FLAG: u32 = 0x0002u32
 pub const TOOL_DRAW_FLAG: u32 = 0x0004u32
 pub const TOOL_SEAM_FLAG: u32 = 0x0008u32
+pub const TOOL_DRAW_ONLY_FLAG: u32 = 0x1000u32
 pub const TOOL_EMBOSS_FLAG: u32 = 0x2000u32
 pub const NO_RHINESTONE: u32 = 0x3f000000u32
 
@@ -633,7 +634,7 @@ priv fn thumbnail_from_pieces(pieces: [FcmPiece]) -> Vec<u8> {
             }
             let t = piece.transform ?? [1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
             let a = t[0].to_f64(); let b = t[1].to_f64(); let c = t[2].to_f64(); let d = t[3].to_f64()
-            let tx = t[4].to_f64() * 100.0; let ty = t[5].to_f64() * 100.0
+            let tx = t[4].to_f64(); let ty = t[5].to_f64()
             for p in pts {
                 let x = (a * p.x.to_f64() + c * p.y.to_f64() + tx).to_i32()
                 let y = (b * p.x.to_f64() + d * p.y.to_f64() + ty).to_i32()
@@ -657,7 +658,7 @@ priv fn thumbnail_from_pieces(pieces: [FcmPiece]) -> Vec<u8> {
     for piece in pieces {
         let t = piece.transform ?? [1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
         let a = t[0].to_f64(); let b = t[1].to_f64(); let c = t[2].to_f64(); let d = t[3].to_f64()
-        let tx = t[4].to_f64() * 100.0; let ty = t[5].to_f64() * 100.0
+        let tx = t[4].to_f64(); let ty = t[5].to_f64()
         for path in piece.paths {
             if path.outlines.len() == 0u64 { continue }
             let cur = thumb_conv(path.start, a, b, c, d, tx, ty, mut_min_x, mut_min_y, scale, off_x, off_y)
@@ -711,7 +712,7 @@ priv fn mm_to_fcm(v: f64) -> i32 { std.f64.round(v * 100.0).to_i32() }
 priv fn fcm_to_mm(v: i32) -> f64 { v.to_f64() / 100.0 }
 
 priv fn tool_to_flags(tool: u8, closed: bool) -> u32 {
-    let base: u32 = if tool == TOOL_DRAW { TOOL_DRAW_FLAG } else if tool == TOOL_EMBOSS { TOOL_EMBOSS_FLAG } else { TOOL_CUT_FLAG }
+    let base: u32 = if tool == TOOL_DRAW { TOOL_DRAW_FLAG | TOOL_DRAW_ONLY_FLAG } else if tool == TOOL_EMBOSS { TOOL_EMBOSS_FLAG } else { TOOL_CUT_FLAG }
     if closed { base } else { base | PATH_OPEN }
 }
 
@@ -720,28 +721,18 @@ priv fn flags_to_tool(flags: u32) -> u8 {
 }
 
 priv fn shape_minmax(s: Shape) -> (f64, f64, f64, f64) {
-    let min_x = s.start.x
-    let min_y = s.start.y
-    let max_x = s.start.x
-    let max_y = s.start.y
+    let pts = shape_flatten(s, 0.02)
+    if pts.len() == 0u64 { return (0.0, 0.0, 0.0, 0.0) }
+    let min_x = pts[0].x
+    let min_y = pts[0].y
+    let max_x = pts[0].x
+    let max_y = pts[0].y
     let mut_min_x = min_x; let mut_min_y = min_y; let mut_max_x = max_x; let mut_max_y = max_y
-    for seg in s.segs {
-        match seg {
-            .Line { end } => {
-                if end.x < mut_min_x { mut_min_x = end.x }
-                if end.x > mut_max_x { mut_max_x = end.x }
-                if end.y < mut_min_y { mut_min_y = end.y }
-                if end.y > mut_max_y { mut_max_y = end.y }
-            }
-            .Cubic { c1, c2, end } => {
-                for p in [c1, c2, end] {
-                    if p.x < mut_min_x { mut_min_x = p.x }
-                    if p.x > mut_max_x { mut_max_x = p.x }
-                    if p.y < mut_min_y { mut_min_y = p.y }
-                    if p.y > mut_max_y { mut_max_y = p.y }
-                }
-            }
-        }
+    for p in pts {
+        if p.x < mut_min_x { mut_min_x = p.x }
+        if p.x > mut_max_x { mut_max_x = p.x }
+        if p.y < mut_min_y { mut_min_y = p.y }
+        if p.y > mut_max_y { mut_max_y = p.y }
     }
     (mut_min_x, mut_min_y, mut_max_x, mut_max_y)
 }
@@ -750,88 +741,103 @@ priv fn shape_minmax(s: Shape) -> (f64, f64, f64, f64) {
 /// `cut_w` and `cut_h` are the cuttable area in millimetres (not the full mat), matching
 /// CanvasWorkspace's FCM cut data (for example 296.67 x 298.8 mm for a 12 x 12 in mat).
 pub fn from_shapes(shapes: [Shape], title: str, cut_w: f64, cut_h: f64, mat_id: u32) -> FcmFile {
-    let pieces: Vec<FcmPiece> = []
-    let ids: Vec<u16> = []
-    let mut_piece_id: u16 = 0u16
+    // CanvasWorkspace stores one grouped piece with one path per shape, relative to the
+    // group's bounding-box centre, and measures transform tx/ty in 0.01 mm units.
+    let have = false
+    let mut_min_x = 0.0f64; let mut_min_y = 0.0f64; let mut_max_x = 0.0f64; let mut_max_y = 0.0f64
     for s in shapes {
         if !s.visible || s.segs.len() == 0u64 { continue }
-        let (min_x, min_y, max_x, max_y) = shape_minmax(s)
-        let cx = (min_x + max_x) * 0.5
-        let cy = (min_y + max_y) * 0.5
-        let w = max_x - min_x
-        let h = max_y - min_y
-        // FCM outlines are homogeneous. Emit each maximal run of the same segment kind.
-        let outlines: Vec<FcmOutline> = []
-        let i: u64 = 0u64
-        let segs = s.segs
-        while i < segs.len() {
-            let is_cubic = segs[i] is .Cubic { .. }
-            if is_cubic {
-                let bz: Vec<FcmBezier> = []
-                while i < segs.len() {
-                    match segs[i] {
-                        .Cubic { c1, c2, end } => {
-                            bz.push(FcmBezier {
-                                c1: FcmPoint { x: mm_to_fcm(c1.x - cx), y: mm_to_fcm(c1.y - cy) }
-                                c2: FcmPoint { x: mm_to_fcm(c2.x - cx), y: mm_to_fcm(c2.y - cy) }
-                                end: FcmPoint { x: mm_to_fcm(end.x - cx), y: mm_to_fcm(end.y - cy) }
-                            })
-                            i += 1u64
-                        }
-                        _ => break
-                    }
-                }
-                outlines.push(FcmOutline.Bezier { segs: move bz })
-            } else {
-                let ln: Vec<FcmPoint> = []
-                while i < segs.len() {
-                    match segs[i] {
-                        .Line { end } => {
-                            ln.push(FcmPoint { x: mm_to_fcm(end.x - cx), y: mm_to_fcm(end.y - cy) })
-                            i += 1u64
-                        }
-                        _ => break
-                    }
-                }
-                outlines.push(FcmOutline.Line { ends: move ln })
-            }
+        let (a, b, c, d) = shape_minmax(s)
+        if !have {
+            have = true
+            mut_min_x = a; mut_min_y = b; mut_max_x = c; mut_max_y = d
+        } else {
+            if a < mut_min_x { mut_min_x = a }
+            if b < mut_min_y { mut_min_y = b }
+            if c > mut_max_x { mut_max_x = c }
+            if d > mut_max_y { mut_max_y = d }
         }
-        let path = FcmPath {
-            tool: tool_to_flags(s.tool, s.closed),
-            start: FcmPoint { x: mm_to_fcm(s.start.x - cx), y: mm_to_fcm(s.start.y - cy) },
-            outlines: move outlines,
-            rhinestone_diameter: Option<u32>.None,
-            rhinestones: [],
-        }
+    }
+    let pieces: Vec<FcmPiece> = []
+    let ids: Vec<u16> = []
+    if have {
+        let cx = (mut_min_x + mut_max_x) * 0.5
+        let cy = (mut_min_y + mut_max_y) * 0.5
+        let w = std.f64.max(0.01, mut_max_x - mut_min_x)
+        let h = std.f64.max(0.01, mut_max_y - mut_min_y)
         let paths: Vec<FcmPath> = []
-        paths.push(move path)
+        for s in shapes {
+            if !s.visible || s.segs.len() == 0u64 { continue }
+            let outlines: Vec<FcmOutline> = []
+            let i: u64 = 0u64
+            let segs = s.segs
+            while i < segs.len() {
+                let is_cubic = segs[i] is .Cubic { .. }
+                if is_cubic {
+                    let bz: Vec<FcmBezier> = []
+                    while i < segs.len() {
+                        match segs[i] {
+                            .Cubic { c1, c2, end } => {
+                                bz.push(FcmBezier {
+                                    c1: FcmPoint { x: mm_to_fcm(c1.x - cx), y: mm_to_fcm(c1.y - cy) }
+                                    c2: FcmPoint { x: mm_to_fcm(c2.x - cx), y: mm_to_fcm(c2.y - cy) }
+                                    end: FcmPoint { x: mm_to_fcm(end.x - cx), y: mm_to_fcm(end.y - cy) }
+                                })
+                                i += 1u64
+                            }
+                            _ => break
+                        }
+                    }
+                    outlines.push(FcmOutline.Bezier { segs: move bz })
+                } else {
+                    let ln: Vec<FcmPoint> = []
+                    while i < segs.len() {
+                        match segs[i] {
+                            .Line { end } => {
+                                ln.push(FcmPoint { x: mm_to_fcm(end.x - cx), y: mm_to_fcm(end.y - cy) })
+                                i += 1u64
+                            }
+                            _ => break
+                        }
+                    }
+                    outlines.push(FcmOutline.Line { ends: move ln })
+                }
+            }
+            let path = FcmPath {
+                tool: tool_to_flags(s.tool, s.closed),
+                start: FcmPoint { x: mm_to_fcm(s.start.x - cx), y: mm_to_fcm(s.start.y - cy) },
+                outlines: move outlines,
+                rhinestone_diameter: Option<u32>.None,
+                rhinestones: [],
+            }
+            paths.push(move path)
+        }
         let piece = FcmPiece {
             width: std.num.max(1i32, mm_to_fcm(w)).to_u32(),
             height: std.num.max(1i32, mm_to_fcm(h)).to_u32(),
-            transform: Option<[f32; 6]>.Some([1.0f32, 0.0f32, 0.0f32, 1.0f32, cx.to_f32(), cy.to_f32()]),
+            transform: Option<[f32; 6]>.Some([1.0f32, 0.0f32, 0.0f32, 1.0f32, mm_to_fcm(cx).to_f32(), mm_to_fcm(cy).to_f32()]),
             expansion_limit: 0u32,
             reduction_limit: 0u32,
-            restrictions: 0u32,
-            label: "",
+            restrictions: 4u32,
+            label: "A01",
             paths: move paths,
         }
-        pieces.push(move piece)
-        ids.push(mut_piece_id)
-        mut_piece_id += 1u16
+        pieces.push(piece)
+        ids.push(0u16)
     }
     let thumb = thumbnail_from_pieces(pieces)
     let header = FcmHeader {
         variant: "#FCM",
         version: "0100",
-        content_id: 0u32,
+        content_id: 400000002u32,
         short_name: "",
         long_name: title.clone(),
-        author_name: "",
-        copyright: "",
+        author_name: " ",
+        copyright: " ",
         thumbnail_w: 3u8,
         thumbnail_h: 3u8,
         thumbnail: move thumb,
-        generator: FcmGenerator.App { version: 1u32 },
+        generator: FcmGenerator.App { version: 206u32 },
         print_to_cut: Option<bool>.None,
     }
     let cut = FcmCutData {
@@ -847,8 +853,8 @@ pub fn from_shapes(shapes: [Shape], title: str, cut_w: f64, cut_h: f64, mat_id: 
 
 priv fn affine_fcm(t: Option<[f32; 6]>, p: FcmPoint) -> Point {
     let v = t ?? [1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
-    let x = v[0].to_f64() * p.x.to_f64() + v[2].to_f64() * p.y.to_f64() + v[4].to_f64() * 100.0
-    let y = v[1].to_f64() * p.x.to_f64() + v[3].to_f64() * p.y.to_f64() + v[5].to_f64() * 100.0
+    let x = v[0].to_f64() * p.x.to_f64() + v[2].to_f64() * p.y.to_f64() + v[4].to_f64()
+    let y = v[1].to_f64() * p.x.to_f64() + v[3].to_f64() * p.y.to_f64() + v[5].to_f64()
     Point { x: x / 100.0, y: y / 100.0 }
 }
 
@@ -857,6 +863,8 @@ pub fn to_shapes(f: FcmFile, next_id: u64) -> Vec<Shape> {
     let shapes: Vec<Shape> = []
     let id = next_id
     for piece in f.table.pieces {
+        let base = if piece.label != "" { "FCM ${piece.label}" } else { "FCM path" }
+        let path_no = 1u64
         for path in piece.paths {
             if path.outlines.len() == 0u64 { continue }
             let closed = (path.tool & PATH_OPEN) == 0u32
@@ -879,9 +887,10 @@ pub fn to_shapes(f: FcmFile, next_id: u64) -> Vec<Shape> {
                 }
             }
             if segs.len() == 0u64 { continue }
-            let name = if piece.label != "" { "FCM ${piece.label}" } else { "FCM path" }
+            let name = "${base} ${path_no}"
             shapes.push(Shape { id, tool: flags_to_tool(path.tool), name, visible: true, closed, start, segs: move segs })
             id += 1u64
+            path_no += 1u64
         }
     }
     shapes

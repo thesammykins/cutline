@@ -103,14 +103,15 @@ pub fn probe() -> DeviceInfo needs { UsbSys } {
     }
 }
 
-/// Build the ASCII `PCSCAN EXECUTE` frame understood by the ScanNCut DX USB interface.
+/// Build the `@BCCL EXECUTE` frame Brother's Windows transport (DataTransfer.dll) writes
+/// for an FCM download. The FCM bytes are inline after `DATA=` and the frame ends with CR.
 pub fn build_fcm_frame(fcm: [u8]) -> Vec<u8> {
-    let b = std.bytes.Bytes.with_capacity(fcm.len() + 96u64)
-    b.push_str("PCSCAN EXECUTE FUNCTION=FCMDOWNLOAD SIZE=")
+    let b = std.bytes.Bytes.with_capacity(fcm.len() + 64u64)
+    b.push_str("@BCCL EXECUTE FUNCTION=FCMDOWNLOAD SIZE=")
     b.push_u64(fcm.len())
     b.push_str(" DATA=")
     b.push_bytes(fcm)
-    b.push_str(" FORMAT=RGB\r")
+    b.push_byte(13u8)
     std.bytes.Bytes.into_vec(b)
 }
 
@@ -137,18 +138,20 @@ pub fn send_fcm(fcm: [u8], _name: str) -> TransferResult needs { UsbSys } {
         return TransferResult { ok: false, message: "The USB write to the cutter failed (code ${sent}). Check the cable and try again.", response: "" }
     }
     let response = std.bytes.Bytes.with_capacity(4096u64)
-    let empty_reads = 0u64
     let rbuf = std.bytes.Bytes.zeroed(2048u64)
-    for _ in 0..12u64 {
+    for _ in 0..16u64 {
         let got: u64 = 0u64
         let rc = UsbSys.read(mut rbuf.slice_mut(0u64, 2048u64), 800i32, mut got)
         if rc == 0 && got > 0u64 {
-            empty_reads = 0u64
             for i in 0..got { response.push_byte(rbuf.byte(i)) }
             if response.len() >= 4096u64 { break }
-        } else if rc == 0 {
-            empty_reads += 1u64
-            if empty_reads >= 4u64 { break }
+            let partial = std.text.from_utf8_lossy(response.view_of())
+            if contains(partial, "NACK") || contains(partial, "NOTACCEPT") || contains(partial, "REASON=ERROR") {
+                break
+            }
+            if contains(partial, "COMPLETE") && contains(partial, "REASON=SUCCESS") { break }
+        } else if rc == -3 || rc == 0 {
+            // Read timed out or returned a short packet; keep waiting for the final COMPLETE.
         } else {
             break
         }
@@ -161,12 +164,14 @@ pub fn send_fcm(fcm: [u8], _name: str) -> TransferResult needs { UsbSys } {
             response: ""
         }
     }
-    let rejected = contains(text, "NACK") || contains(text, "ERROR") || contains(text, "NOTACCEPT")
-    let accepted = contains(text, "COMPLETE") || contains(text, "ACK") || contains(text, "SUCCESS")
+    let rejected = contains(text, "NACK") || contains(text, "REASON=NOTACCEPT") || contains(text, "REASON=ERROR")
+    let accepted = contains(text, "COMPLETE") && (contains(text, "REASON=SUCCESS") || !contains(text, "REASON="))
     if rejected {
         TransferResult { ok: false, message: "The cutter rejected the transfer. Check that the home screen is showing and that the design fits in machine memory.", response: text }
     } else if accepted {
         TransferResult { ok: true, message: "Sent to the cutter. On the machine touch Retrieve Data, then Computer, to open it.", response: text }
+    } else if contains(text, "COMPLETE") {
+        TransferResult { ok: false, message: "The cutter replied COMPLETE but reported a problem. Check its screen for a message.", response: text }
     } else {
         TransferResult { ok: false, message: "The cutter replied, but the transfer was not confirmed. Check its screen for a message.", response: text }
     }

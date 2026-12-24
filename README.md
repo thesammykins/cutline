@@ -8,20 +8,20 @@ Cutline is a native macOS and Windows desktop app for drawing, importing and arr
 
 ## Status
 
-Cutline is a **v0.2 preview**. It is usable today for vector design and FCM export, but it does not yet cover everything CanvasWorkspace does. The honest list:
+Cutline is a **v0.3 preview**. It is usable today for vector design and FCM export, but it does not yet cover everything CanvasWorkspace does. The honest list:
 
-| Area | v0.2 |
+| Area | v0.3 |
 |---|---|
 | Draw | Rectangle, ellipse, polygon, line and freehand paths on every CanvasWorkspace artboard: 12×12 and 12×24 mats, A4, Letter, Postcard, A3 and Ledger in both orientations, and rolled material (12×36 in default) in both orientations. The canvas shows the cuttable area inside the mat margins |
-| Edit | Select, move, nudge, duplicate, delete, scale, rotate 90°, flip, centre, undo/redo, show/hide |
-| Import | SVG (paths, shapes, groups, transforms), ASCII DXF (lines, polylines, circles, arcs, ellipses), FCM/VCM, `.cutline` projects (including old v0.1 projects) |
-| Export | FCM with the cuttable-area page size, valid 88×88 thumbnail and machine-readable piece/outline data; `.cutline` project files |
+| Edit | Select with click or marquee, Shift/Cmd-click multi-select, drag to move, eight on-canvas resize handles, nudge (Shift = 10 mm), duplicate, delete, scale, rotate 90°, flip, centre, undo/redo, show/hide, Space/middle-drag pan, scroll pan, Cmd/Ctrl-scroll zoom |
+| Import | SVG (paths, shapes, groups, transforms), ASCII DXF (lines, polylines, circles, arcs, ellipses), FCM/VCM including CanvasWorkspace grouped pieces with correct transform units, `.cutline` projects (including old v0.1 projects). Imports that fall outside the cut area are scaled and centred into it |
+| Export | CanvasWorkspace-style single-piece FCM with grouped paths, correct cuttable-area page size, transform units, thumbnail and piece/outline data; `.cutline` project files |
 | Layers | Flat object list with visibility and selection |
 | Device | USB detection and identification of a connected ScanNCut on macOS and Windows. On Windows it distinguishes "no cutter" from "cutter found, driver needed"; see [Windows USB notes](docs/USB_WINDOWS.md) |
-| Send to cutter | Experimental. The app builds and sends the `PCSCAN EXECUTE` transfer frame used by Brother's Windows app and reports the cutter's reply. A confirmed transfer from this Mac build is still open; see [USB notes](docs/USB.md) |
+| Send to cutter | Experimental. The app builds and sends Brother's `@BCCL EXECUTE FUNCTION=FCMDOWNLOAD` frame with the raw FCM and reads until a `COMPLETE` reply. Windows hardware transfer confirmation is still open; see [USB protocol](docs/USB_PROTOCOL.md) |
 | Not yet | Text, raster image tracing, SVG text, DXF bulges/splines, rhinestones, seam allowance, print-to-cut registration marks, pattern library, custom roll lengths/large tiling, Wi-Fi transfer, CWPRJ import, arbitrary line patterns |
 
-The FCM reader/writer is checked against real files: parsing and re-encoding `line_cut_REFERENCE.fcm` from `svg2fcm` is byte-identical, and a newly built square FCM survives an encode → parse → shape round trip with exact millimetre coordinates.
+The FCM reader/writer is checked against real files: parsing and re-encoding `line_cut_REFERENCE.fcm` from `svg2fcm` and the supplied CanvasWorkspace `bninja logo.fcm` are byte-identical, and newly built FCMs survive an encode → parse → shape round trip with exact millimetre coordinates. See [FCM compatibility notes](docs/FCM_COMPAT.md).
 
 ## Install and run
 
@@ -59,11 +59,12 @@ Reconnect USB and press **Refresh** after the driver is installed. An unsigned c
 
 ## Using Cutline
 
-- Choose a tool on the left rail, then drag on the mat. `SEL` selects and moves; `RECT`, `OVAL`, `POLY` and `LINE` drag out shapes; `PEN` draws freehand.
+- Choose a tool on the left rail (`V` Select, `R` Rect, `O` Oval, `G` Poly, `L` Line, `P` Pen), then drag on the mat.
+- **Select** tool: click a shape or its interior, drag empty canvas to marquee-select, Shift/Cmd-click to add or remove shapes, drag a selected shape to move the selection, and drag any of the eight handles on the blue box to resize it. Clicking empty canvas or pressing `Escape` clears the selection.
+- Pan with Space-drag or a middle-mouse drag, pan with two-finger/wheel scroll, and zoom with Cmd/Ctrl-scroll, the status-bar `−`/`+`/`Fit` buttons, or `+`/`-`/`0`. Arrow keys nudge 1 mm (Shift = 10 mm); `Delete`/`Backspace` removes the selection; Cmd+Z / Shift+Cmd+Z undo and redo; Cmd+D duplicates; Cmd+A selects all.
 - Pick a mat or artboard at the top of the right panel. The outer border is the full mat; the blue outline is the cuttable area after CanvasWorkspace's margins. Exact sizes and margins are in [docs/MATS.md](docs/MATS.md).
-- Scroll to zoom. With a shape selected, arrow keys nudge 1 mm and `Delete`/`Backspace` removes it.
-- New shapes default to **Cut**. Select a shape and use the Selection card to mark it Cut, Draw or Score; the canvas colour follows the tool.
-- `Import` accepts `.svg`, `.dxf`, `.fcm`, `.vcm` and `.cutline`. Imported designs are placed with a 10 mm margin on the current mat and can be moved or scaled into place.
+- New shapes default to **Cut**. Select one or more shapes and use the Selection card to mark them Cut, Draw or Score; the canvas colour follows the tool.
+- `Import` accepts `.svg`, `.dxf`, `.fcm`, `.vcm` and `.cutline`. Imported designs are kept in place when they fit inside the cut area; ones that are outside or too large are uniformly scaled and centred inside it.
 - `Export FCM` writes the file to save to a USB stick (machine: **Retrieve Data → USB**) or to the machine's memory.
 - `Send to cutter` exports an FCM in memory and tries the USB cable transfer. The cutter only receives the design; it never starts cutting from the computer.
 
@@ -85,7 +86,7 @@ Everything app-facing is Blood. The only C / Objective-C is a small platform shi
 | `native/` | IOKit (macOS) and WinUSB (Windows) transport shims; AppKit and comdlg32 file panels |
 | `drivers/windows/` | WinUSB INF, consent-based installer and driver notes |
 | `packaging/` | App icon masters, `.icns`/`.ico`, macOS `Cutline.app` builder, Windows resource and driver-signing scripts |
-| `docs/MATS.md`, `docs/USB_WINDOWS.md` | Verified mat sizes/margins and Windows USB findings |
+| `docs/MATS.md`, `docs/USB_WINDOWS.md`, `docs/USB_PROTOCOL.md`, `docs/FCM_COMPAT.md` | Verified mat sizes/margins, Windows USB findings and wire protocol, FCM compatibility notes |
 
 The FCM format implementation is ported from the MIT-licensed [open-fcm](https://github.com/markuryy/open-fcm) documentation and code by Markuryy, with credit also to justjanne's `fcmlib` and the [svg2fcm](https://github.com/Guernik/svg2fcm) samples used for verification.
 

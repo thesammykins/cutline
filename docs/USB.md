@@ -10,22 +10,21 @@ Cutline talks to the ScanNCut through the vendor-specific USB interface Brother 
 
 ## FCM transfer frame
 
-From Brother's Windows `DataTransfer.dll`, the transfer is an ASCII command with raw FCM bytes embedded in `DATA=`:
+From Brother's Windows `DataTransfer.dll`, the transfer is a `@BCCL` command with raw FCM bytes embedded in `DATA=`:
 
 ```text
-PCSCAN EXECUTE FUNCTION=FCMDOWNLOAD SIZE=<bytes> DATA=<fcm bytes> FORMAT=RGB\r
+@BCCL EXECUTE FUNCTION=FCMDOWNLOAD SIZE=<bytes> DATA=<fcm bytes>\r
 ```
 
-Responses use the same key=value family: `@BCCL`, command names `EXECUTE`, `COMPLETE`, `ACK`, `NACK`, `GET`, and keys such as `FUNCTION`, `SIZE`, `DATA`, `REASON`, `KIND`, `STATUS`.
+There is no leading `PCSCAN ` and no `FORMAT=RGB` field; those were earlier guesses. Responses use the same family: `@BCCL` commands `EXECUTE`, `COMPLETE`, `ACK`, `NACK` and `GET`, with keys such as `FUNCTION`, `SIZE`, `DATA`, `REASON`, `KIND` and `STATUS`. See [USB_PROTOCOL.md](USB_PROTOCOL.md) for the exact disassembly-backed format and reply handling.
 
 ## What works here
 
 - Device detection and identification work on macOS through `native/usb_mac.c` (IOKit) and are implemented for Windows through `native/usb_win.c` (WinUSB).
-- On the SDX1200 used while building this preview, the bulk write of the transfer frame is accepted by the USB stack, but bulk IN reads return zero-length packets instead of a reply. The app reports this plainly rather than claiming a successful transfer.
-- Likely causes are machine UI state (the DX manuals require the home screen to be displayed) or a transport detail not yet reproduced from Brother's DLL. This is the first thing to verify with a cutter in front of you.
+- On the SDX1200 used while building this preview, the bulk write was accepted by the USB stack, but earlier frames used the wrong `PCSCAN ... FORMAT=RGB` envelope and bulk IN reads returned zero-length packets. The frame now matches Brother's `@BCCL EXECUTE FUNCTION=FCMDOWNLOAD` command and the reply parser waits for `COMPLETE`.
 
 ## Windows
 
-Brother's Windows app binds WinUSB through `brsc318.inf`, which registers the interface GUID Cutline uses. Without that driver (or an equivalent WinUSB INF) the device is on USB but has no interface to open. Cutline's Windows probe now reports that as state 2 ("driver needed") instead of pretending the cutter is absent. The easiest install path is running Brother's CanvasWorkspace installer once; `drivers/windows/` has an alternative unsigned INF and an installer script for machines where signing policy allows it. Details: [USB_WINDOWS.md](USB_WINDOWS.md).
+Brother's Windows app binds WinUSB through `brsc318.inf`, which registers the interface GUID Cutline uses. Without that driver (or an equivalent WinUSB INF) the device is on USB but has no interface to open. Cutline's Windows probe now reports that as state 2 ("driver needed") instead of pretending the cutter is absent. The easiest install path is running Brother's CanvasWorkspace installer once. Windows release zips also include a CI-signed driver package and installer; its first run asks for consent before adding the release-specific certificate to the Windows trust stores. Details: [USB_WINDOWS.md](USB_WINDOWS.md).
 
 No cutting, drawing or motion command is ever sent by Cutline. The machine's own screen remains in control of starting a job.

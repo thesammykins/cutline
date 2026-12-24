@@ -63,7 +63,7 @@ Large Tiling is a canvas/workflow type, not a fixed mat.
   A direct FCM built from a Tiling canvas outside the dialog would carry mat 11 and a cut area
   equal to the tiling canvas (635 × 635 default).
 - **Do not add Large Tiling to Cutline's mat presets now.** It is a tiling canvas that exports
-  multiple FCMs, not a single mat, and Cutline v0.2 exports one FCM per design. If tiling is
+  multiple FCMs, not a single mat, and Cutline v0.3 exports one grouped FCM per design. If tiling is
   added later it belongs beside the preset list as its own canvas/workflow, with the
   635 × 635 default and per-tile mat selection.
 
