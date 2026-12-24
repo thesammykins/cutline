@@ -59,6 +59,10 @@ priv struct Snapshot {
     shapes: Vec<Shape>
     selected: Vec<u64>
     png_ids: Vec<u64>
+    png_mode: u8
+    png_threshold: u8
+    png_grid: u64
+    png_invert: bool
 }
 
 priv struct State {
@@ -98,6 +102,13 @@ priv struct State {
     png_threshold: u8 = 0u8
     png_grid: u64 = 600u64
     png_invert: bool = false
+    png_pool: Vec<u8> = []
+    png_pool_w: u64 = 0u64
+    png_pool_h: u64 = 0u64
+    png_pool_mode: u8 = 255u8
+    png_pool_grid: u64 = 0u64
+    png_pool_invert: bool = false
+    png_retrace_undo: bool = false
     marquee_end: Point = Point { x: 0.0, y: 0.0 }
     resize_handle: u8 = 0u8
     resize_b0: Bounds = Bounds { min_x: 0.0, min_y: 0.0, max_x: 0.0, max_y: 0.0 }
@@ -140,7 +151,7 @@ priv fn snapshot(s: State) -> Snapshot {
     for id in s.selected { sel.push(id) }
     let pids: Vec<u64> = []
     for id in s.png_ids { pids.push(id) }
-    Snapshot { shapes: copy, selected: sel, png_ids: pids }
+    Snapshot { shapes: copy, selected: sel, png_ids: pids, png_mode: s.png_mode, png_threshold: s.png_threshold, png_grid: s.png_grid, png_invert: s.png_invert }
 }
 
 priv fn push_undo(mut s: State) {
@@ -305,6 +316,17 @@ priv fn delete_selected(mut s: State) {
         if !is_selected(s, sh.id) { kept.push(sh.clone()) }
     }
     s.shapes = move kept
+    let pids: Vec<u64> = []
+    for k in 0..s.png_ids.len() {
+        let id = s.png_ids[k]
+        let exists = 0u64
+        let mut_exists = exists
+        for i in 0..s.shapes.len() {
+            if s.shapes[i].id == id { mut_exists = 1u64 }
+        }
+        if mut_exists == 1u64 { pids.push(id) }
+    }
+    s.png_ids = move pids
     s.selected.clear()
 }
 
@@ -436,34 +458,65 @@ priv fn add_imported(mut s: State, label: str, shapes: Vec<Shape>) {
     s.status = "Imported ${count} paths from ${label}"
 }
 
-priv fn trace_png_field(s: State, field: [u8], fw: u64, fh: u64, mode: u8, threshold: u8, invert: bool, grid: u64) -> Vec<Shape> fails { RasterError } {
-    let fit_w = std.f64.max(10.0, s.cut_width() - 12.0)
-    let fit_h = std.f64.max(10.0, s.cut_height() - 12.0)
-    if mode == 1u8 {
-        let shapes = centerline_field(field, fw, fh, fit_w, fit_h, s.next_id, CenterlineOptions { threshold: threshold, invert: invert, max_dim: grid, min_branch: 4u64 })?
-        return shapes
-    }
-    let shapes = trace_field_options(field, fw, fh, fit_w, fit_h, s.next_id, TraceOptions { threshold: threshold, invert: invert, max_grid: grid, min_area: 0.5f64, ink_mode: INK_MODE_AUTO, alpha_threshold: 0u8, simplify: 0.35f64, resample_step: 1.8f64 })?
-    shapes
+priv fn reset_png_pool(mut s: State) {
+    s.png_pool.clear()
+    s.png_pool_w = 0u64
+    s.png_pool_h = 0u64
+    s.png_pool_mode = 255u8
+    s.png_pool_grid = 0u64
+    s.png_pool_invert = false
 }
 
-priv fn trace_png_current(s: State) -> Vec<Shape> fails { RasterError } {
+priv fn trace_png_current(mut s: State) -> Vec<Shape> fails { RasterError } {
     let fit_w = std.f64.max(10.0, s.cut_width() - 12.0)
     let fit_h = std.f64.max(10.0, s.cut_height() - 12.0)
     if s.png_mode == 2u8 {
         let shapes = trace_colour_prepared(s.png_colour.labels.view_of(), s.png_colour.weights.view_of(), s.png_colour.palette.view_of(), s.png_colour.count, s.png_colour.background, s.png_colour.width, s.png_colour.height, fit_w, fit_h, s.next_id, TraceOptions { threshold: 0u8, invert: false, max_grid: s.png_grid, min_area: 0.5f64, ink_mode: INK_MODE_AUTO, alpha_threshold: 0u8, simplify: 0.35f64, resample_step: 1.8f64 })?
         return shapes
     }
-    let shapes = trace_png_field(s, s.png_field.view_of(), s.png_field_w, s.png_field_h, s.png_mode, s.png_threshold, s.png_invert, s.png_grid)?
+    if s.png_pool_mode != s.png_mode || s.png_pool_grid != s.png_grid || s.png_pool_invert != s.png_invert {
+        if s.png_mode == 1u8 {
+            let grid = centerline_pool(s.png_field.view_of(), s.png_field_w, s.png_field_h, CenterlineOptions { threshold: s.png_threshold, invert: s.png_invert, max_dim: s.png_grid, min_branch: 4u64 })?
+            s.png_pool = move grid.data
+            s.png_pool_w = grid.width
+            s.png_pool_h = grid.height
+        } else {
+            let grid = outline_pool(s.png_field.view_of(), s.png_field_w, s.png_field_h, TraceOptions { threshold: s.png_threshold, invert: s.png_invert, max_grid: s.png_grid, min_area: 0.5f64, ink_mode: INK_MODE_AUTO, alpha_threshold: 0u8, simplify: 0.35f64, resample_step: 1.8f64 })?
+            s.png_pool = move grid.data
+            s.png_pool_w = grid.width
+            s.png_pool_h = grid.height
+        }
+        s.png_pool_mode = s.png_mode
+        s.png_pool_grid = s.png_grid
+        s.png_pool_invert = s.png_invert
+    }
+    if s.png_mode == 1u8 {
+        let shapes = centerline_pooled(s.png_pool.view_of(), s.png_pool_w, s.png_pool_h, fit_w, fit_h, s.next_id, CenterlineOptions { threshold: s.png_threshold, invert: s.png_invert, max_dim: s.png_grid, min_branch: 4u64 })?
+        return shapes
+    }
+    let shapes = trace_pooled_options(s.png_pool.view_of(), s.png_pool_w, s.png_pool_h, fit_w, fit_h, s.next_id, TraceOptions { threshold: s.png_threshold, invert: s.png_invert, max_grid: s.png_grid, min_area: 0.5f64, ink_mode: INK_MODE_AUTO, alpha_threshold: 0u8, simplify: 0.35f64, resample_step: 1.8f64 })?
     shapes
 }
 
 priv fn retrace_png(mut s: State) {
     if s.png_mode == 2u8 && s.png_colour.count == 0u64 { return }
     if s.png_mode != 2u8 && (s.png_field.len() == 0u64 || s.png_field_w == 0u64 || s.png_field_h == 0u64) { return }
-    let shapes = trace_png_current(s) catch {
+    let shapes = trace_png_current(mut s) catch {
         RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
         RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
+    }
+    let old: Vec<Shape> = []
+    for k in 0..s.png_ids.len() {
+        if find_shape(s, s.png_ids[k]) is .Some(i) { old.push(s.shapes[i].clone()) }
+    }
+    let mut_anchor_x = 0.0f64
+    let mut_anchor_y = 0.0f64
+    let mut_have_anchor = false
+    if old.len() > 0u64 {
+        let oc = shapes_bounds(old.view_of()).center()
+        mut_anchor_x = oc.x
+        mut_anchor_y = oc.y
+        mut_have_anchor = true
     }
     let kept: Vec<Shape> = []
     for i in 0..s.shapes.len() {
@@ -477,8 +530,31 @@ priv fn retrace_png(mut s: State) {
     }
     s.shapes = move kept
     let placed = place_imported(s, shapes)
+    let use_delta = false
+    let mut_use_delta = use_delta
+    let mut_dx = 0.0f64
+    let mut_dy = 0.0f64
+    if mut_have_anchor && placed.len() > 0u64 {
+        let nb = shapes_bounds(placed.view_of())
+        let nc = nb.center()
+        mut_dx = mut_anchor_x - nc.x
+        mut_dy = mut_anchor_y - nc.y
+        let x0 = s.cut_left
+        let y0 = s.cut_top
+        let x1 = s.mat_w - s.cut_right
+        let y1 = s.mat_h - s.cut_bottom
+        if nb.min_x + mut_dx >= x0 && nb.min_y + mut_dy >= y0 && nb.max_x + mut_dx <= x1 && nb.max_y + mut_dy <= y1 { mut_use_delta = true }
+    }
+    let out: Vec<Shape> = []
+    for i in 0..placed.len() {
+        if mut_use_delta {
+            out.push(translate_shape(placed[i].clone(), mut_dx, mut_dy))
+        } else {
+            out.push(placed[i].clone())
+        }
+    }
     let new_ids: Vec<u64> = []
-    for sh in placed {
+    for sh in out {
         let nid = s.next_id
         s.next_id += 1u64
         let mut_sh = clone_shape(sh, nid)
@@ -502,12 +578,52 @@ priv fn retrace_png(mut s: State) {
 }
 
 priv fn png_card_visible(s: State) -> bool {
-    if s.png_path.is_empty() || s.png_field.len() == 0u64 { return false }
-    if s.png_ids.len() == 0u64 { return true }
-    for k in 0..s.png_ids.len() {
-        if is_selected(s, s.png_ids[k]) { return true }
+    !s.png_path.is_empty() && (s.png_field.len() > 0u64 || s.png_colour.count > 0u64)
+}
+
+/// Import a PNG at `path`: decode once into both trace inputs, keep the source state so
+/// the trace card can re-trace it, and fall back to outline mode when colour tracing
+/// finds nothing.
+priv fn import_png_at(mut s: State, path: str) needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { _ => { s.status = "Could not read the PNG file"; return } }
+    let prepared = png_prepare(bytes, 8u64) catch {
+        RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
+        RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
     }
-    false
+    let fw = prepared.field.width
+    let fh = prepared.field.height
+    let ink = move prepared.field.ink
+    let model = move prepared.colour
+    s.png_path = path.clone()
+    s.png_field = move ink
+    s.png_field_w = fw
+    s.png_field_h = fh
+    s.png_colour = move model
+    s.png_mode = 2u8
+    s.png_threshold = 0u8
+    s.png_grid = 600u64
+    s.png_invert = false
+    reset_png_pool(mut s)
+    let mut_shapes = trace_png_current(mut s) catch {
+        RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
+        RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
+    }
+    if mut_shapes.len() == 0u64 {
+        s.png_mode = 0u8
+        mut_shapes = trace_png_current(mut s) catch {
+            RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
+            RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
+        }
+        if mut_shapes.len() == 0u64 {
+            s.status = "No printable shapes found in PNG"
+            return
+        }
+    }
+    let before = s.next_id
+    add_imported(mut s, "PNG", mut_shapes)
+    let ids: Vec<u64> = []
+    for id in before..s.next_id { ids.push(id) }
+    s.png_ids = move ids
 }
 
 priv fn import_file(mut s: State) needs { std.sys.Fs, DialogSys } {
@@ -538,39 +654,7 @@ priv fn import_file(mut s: State) needs { std.sys.Fs, DialogSys } {
         return
     }
     if path.ends_with(".png") {
-        let bytes = std.sys.Fs.read(path) catch { _ => { s.status = "Could not read the PNG file"; return } }
-        let field = raster_field_png(bytes, INK_MODE_AUTO, 0u8) catch {
-            RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
-            RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
-        }
-        let model = prepare_colour_png(bytes, 8u64) catch {
-            RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
-            RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
-        }
-        let fit_w = std.f64.max(10.0, s.cut_width() - 12.0)
-        let fit_h = std.f64.max(10.0, s.cut_height() - 12.0)
-        let shapes = trace_colour_prepared(model.labels.view_of(), model.weights.view_of(), model.palette.view_of(), model.count, model.background, model.width, model.height, fit_w, fit_h, s.next_id, TraceOptions { threshold: 0u8, invert: false, max_grid: 600u64, min_area: 0.5f64, ink_mode: INK_MODE_AUTO, alpha_threshold: 0u8, simplify: 0.35f64, resample_step: 1.8f64 }) catch {
-            RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
-            RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
-        }
-        if shapes.len() == 0u64 { s.status = "No printable shapes found in PNG"; return }
-        let fw = field.width
-        let fh = field.height
-        let ink = move field.ink
-        s.png_path = path.clone()
-        s.png_field = move ink
-        s.png_field_w = fw
-        s.png_field_h = fh
-        s.png_colour = move model
-        s.png_mode = 2u8
-        s.png_threshold = 0u8
-        s.png_grid = 600u64
-        s.png_invert = false
-        let before = s.next_id
-        add_imported(mut s, "PNG", shapes)
-        let ids: Vec<u64> = []
-        for id in before..s.next_id { ids.push(id) }
-        s.png_ids = move ids
+        import_png_at(mut s, path)
         return
     }
     if path.ends_with(".fcm") || path.ends_with(".vcm") {
@@ -605,6 +689,7 @@ priv fn open_project_at(mut s: State, path: str) needs { std.sys.Fs } {
     s.png_threshold = 0u8
     s.png_grid = 600u64
     s.png_invert = false
+    reset_png_pool(mut s)
     let max_id = 1u64
     for sh in s.shapes { if sh.id >= max_id { max_id = sh.id + 1u64 } }
     s.next_id = max_id
@@ -963,11 +1048,15 @@ priv fn canvas_wheel(mut s: State, x: f32, y: f32, dy: f32) {
 
 priv fn undo(mut s: State) {
     if s.undo.len() > 0u64 {
-        let prev = s.undo.pop() ?? Snapshot { shapes: [], selected: [], png_ids: [] }
+        let prev = s.undo.pop() ?? Snapshot { shapes: [], selected: [], png_ids: [], png_mode: 2u8, png_threshold: 0u8, png_grid: 600u64, png_invert: false }
         s.redo.push(snapshot(s))
         s.shapes = move prev.shapes
         s.selected = move prev.selected
         s.png_ids = move prev.png_ids
+        s.png_mode = prev.png_mode
+        s.png_threshold = prev.png_threshold
+        s.png_grid = prev.png_grid
+        s.png_invert = prev.png_invert
         s.preview = Option<Shape>.None
         s.gesture = 0u8
         s.free_pts.clear()
@@ -980,11 +1069,15 @@ priv fn undo(mut s: State) {
 
 priv fn redo(mut s: State) {
     if s.redo.len() > 0u64 {
-        let next = s.redo.pop() ?? Snapshot { shapes: [], selected: [], png_ids: [] }
+        let next = s.redo.pop() ?? Snapshot { shapes: [], selected: [], png_ids: [], png_mode: 2u8, png_threshold: 0u8, png_grid: 600u64, png_invert: false }
         s.undo.push(snapshot(s))
         s.shapes = move next.shapes
         s.selected = move next.selected
         s.png_ids = move next.png_ids
+        s.png_mode = next.png_mode
+        s.png_threshold = next.png_threshold
+        s.png_grid = next.png_grid
+        s.png_invert = next.png_invert
         s.preview = Option<Shape>.None
         s.gesture = 0u8
         s.free_pts.clear()
@@ -996,6 +1089,13 @@ priv fn redo(mut s: State) {
 }
 
 priv fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, UsbSys } {
+    match msg {
+        .SetPngMode(_) => {}
+        .SetPngThreshold(_) => {}
+        .SetPngGrid(_) => {}
+        .TogglePngInvert => {}
+        _ => { s.png_retrace_undo = false }
+    }
     match msg {
         .Tool(t) => { s.tool = t; s.gesture = 0u8; s.preview = Option<Shape>.None; s.free_pts.clear() }
         .SetShapeTool(t) => {
@@ -1087,25 +1187,32 @@ priv fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, Us
         .SpaceDown => { s.space_down = true }
         .SpaceUp => { s.space_down = false }
         .Nudge { dx, dy } => nudge_selected(mut s, dx.to_f64(), dy.to_f64())
+        // Slider drags retrace per tick; their undo entries coalesce into one per drag
+        // (any other message ends the drag). Button actions push their own entry, so
+        // every snapshot captures the settings from before the change.
         .SetPngMode(mode) => {
             if s.png_mode != mode {
+                push_undo(mut s)
                 s.png_mode = mode
                 retrace_png(mut s)
             }
         }
         .SetPngThreshold(threshold) => {
             if s.png_threshold != threshold {
+                if !s.png_retrace_undo { push_undo(mut s); s.png_retrace_undo = true }
                 s.png_threshold = threshold
                 retrace_png(mut s)
             }
         }
         .SetPngGrid(grid) => {
             if s.png_grid != grid {
+                if !s.png_retrace_undo { push_undo(mut s); s.png_retrace_undo = true }
                 s.png_grid = grid
                 retrace_png(mut s)
             }
         }
         .TogglePngInvert => {
+            push_undo(mut s)
             s.png_invert = !s.png_invert
             retrace_png(mut s)
         }
@@ -1117,7 +1224,8 @@ priv fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, Us
         .SendAgain => send_to_cutter(mut s, true)
         .RefreshDevice => set_device(mut s)
         .NewProject => {
-            if s.shapes.len() > 0u64 { push_undo(mut s) }
+            s.undo.clear()
+            s.redo.clear()
             s.shapes.clear()
             s.selected.clear()
             s.next_id = 1u64
@@ -1132,6 +1240,7 @@ priv fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, Us
             s.png_threshold = 0u8
             s.png_grid = 600u64
             s.png_invert = false
+            reset_png_pool(mut s)
             s.sent_clean = false
             s.dirty = false
             s.status = "New project"

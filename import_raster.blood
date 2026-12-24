@@ -668,7 +668,7 @@ priv fn otsu_threshold(vals: [u8]) -> f64 {
             mut_hi = t
         }
     }
-    (mut_lo + mut_hi).to_f64() * 0.5 + 0.5
+    std.f64.floor((mut_lo + mut_hi).to_f64() * 0.5) + 0.5
 }
 
 priv fn edge_point(edge: u64, field: [u8], threshold: f64, wv: u64, hcount: u64) -> Point {
@@ -745,6 +745,11 @@ pub fn raster_field_png(data: [u8], ink_mode: u8, alpha_threshold: u8) -> Raster
         fail RasterError.Unsupported { message: "unknown trace ink_mode ${ink_mode}; use 0 (auto), 1 (alpha) or 2 (luminance)" }
     }
     let img = decode_png(data)?
+    raster_field_of_img(img, ink_mode, alpha_threshold)
+}
+
+/// Ink field from an already-decoded PNG; the caller validates `ink_mode`.
+priv fn raster_field_of_img(img: PngImage, ink_mode: u8, alpha_threshold: u8) -> RasterField {
     let w = img.width
     let h = img.height
     let use_alpha = if ink_mode == INK_MODE_AUTO { img.has_alpha } else { ink_mode == INK_MODE_ALPHA }
@@ -1017,13 +1022,20 @@ priv fn out_fit_paths(paths: Vec<RawPath>, fit_w: f64, fit_h: f64, next_id: u64,
     shapes
 }
 
-pub fn trace_field_options(data: [u8], width: u64, height: u64, fit_w: f64, fit_h: f64, next_id: u64, options: TraceOptions) -> Vec<Shape> fails { RasterError } {
-    if width == 0u64 || height == 0u64 || width > data.len() || height > data.len() / width {
+/// Pooled working grid produced by `outline_pool` or `centerline_pool`: a reduced
+/// `width` x `height` raster of 0..255 ink samples, ready for thresholding.
+pub struct PooledGrid {
+    pub width: u64
+    pub height: u64
+    pub data: Vec<u8>
+}
+
+/// Reduce a full-resolution ink field (`width` x `height`, row-major 0..255) to a pooled
+/// working grid by invert-aware area averaging, capped by `options.max_grid`.
+pub fn outline_pool(field: [u8], width: u64, height: u64, options: TraceOptions) -> PooledGrid fails { RasterError } {
+    if width == 0u64 || height == 0u64 || width > field.len() || height > field.len() / width {
         fail RasterError.Malformed { message: "trace field dimensions do not match the data" }
     }
-    let simplify_tol = std.num.clamp<f64>(options.simplify, 0.05f64, 4.0f64)
-    let corner_tol = std.f64.max(0.55f64, simplify_tol)
-    let min_area = std.f64.max(0.0f64, options.min_area)
     let max_dim = std.num.clamp<u64>(options.max_grid, 32u64, 1200u64).to_f64()
     let w = width
     let h = height
@@ -1033,8 +1045,7 @@ pub fn trace_field_options(data: [u8], width: u64, height: u64, fit_w: f64, fit_
     let gh = std.num.max<u64>(1u64, std.f64.round(h.to_f64() / reduce).to_u64())
     let src_w = w.to_f64() / gw.to_f64()
     let src_h = h.to_f64() / gh.to_f64()
-    let field = std.bytes.Bytes.zeroed(gw * gh)
-    let mut_max_field = 0u64
+    let grid = std.bytes.Bytes.zeroed(gw * gh)
     for gy in 0..gh {
         let y0 = gy.to_f64() * src_h
         let y1 = (gy + 1u64).to_f64() * src_h
@@ -1055,7 +1066,7 @@ pub fn trace_field_options(data: [u8], width: u64, height: u64, fit_w: f64, fit_
                     let px0 = sx.to_f64()
                     let wx = std.f64.min(x1, px0 + 1.0f64) - std.f64.max(x0, px0)
                     if wx <= 0.0f64 { continue }
-                    let raw_ink = data[sy * width + sx].to_u64()
+                    let raw_ink = field[sy * width + sx].to_u64()
                     let ink = if options.invert { 255u64 - raw_ink } else { raw_ink }
                     let wgt = wx * wy
                     mut_sum += ink.to_f64() * wgt
@@ -1063,18 +1074,39 @@ pub fn trace_field_options(data: [u8], width: u64, height: u64, fit_w: f64, fit_
                 }
             }
             let val = if mut_wsum > 1e-9f64 { std.f64.round(mut_sum / mut_wsum).to_u8() } else { 0u8 }
-            field.set(gy * gw + gx, val)
-            if val.to_u64() > mut_max_field { mut_max_field = val.to_u64() }
+            grid.set(gy * gw + gx, val)
         }
     }
-    if mut_max_field == 0u64 { return [] }
+    PooledGrid { width: gw, height: gh, data: std.bytes.Bytes.into_vec(grid) }
+}
+
+/// Threshold a pooled grid from `outline_pool` and trace it into smooth closed cut paths
+/// fitted into `fit_w` x `fit_h` millimetres; `options.threshold` 0 selects Otsu.
+pub fn trace_pooled_options(grid: [u8], gw: u64, gh: u64, fit_w: f64, fit_h: f64, next_id: u64, options: TraceOptions) -> Vec<Shape> fails { RasterError } {
+    if gw * gh != grid.len() {
+        fail RasterError.Malformed { message: "pooled grid dimensions do not match the data" }
+    }
+    let mut_max_grid = 0u64
+    for v in grid {
+        if v.to_u64() > mut_max_grid { mut_max_grid = v.to_u64() }
+    }
+    if mut_max_grid == 0u64 { return [] }
+    let simplify_tol = std.num.clamp<f64>(options.simplify, 0.05f64, 4.0f64)
+    let corner_tol = std.f64.max(0.55f64, simplify_tol)
+    let min_area = std.f64.max(0.0f64, options.min_area)
     let threshold = if options.threshold == 0u8 {
-        otsu_threshold(field.view_of())
+        otsu_threshold(grid)
     } else {
         options.threshold.to_f64()
     }
-    let paths = out_extract_paths(field.view_of(), gw, gh, threshold, corner_tol, min_area)
+    let paths = out_extract_paths(grid, gw, gh, threshold, corner_tol, min_area)
     let shapes = out_fit_paths(paths, fit_w, fit_h, next_id, options, "PNG outline")
+    shapes
+}
+
+pub fn trace_field_options(data: [u8], width: u64, height: u64, fit_w: f64, fit_h: f64, next_id: u64, options: TraceOptions) -> Vec<Shape> fails { RasterError } {
+    let grid = outline_pool(data, width, height, options)?
+    let shapes = trace_pooled_options(grid.data.view_of(), grid.width, grid.height, fit_w, fit_h, next_id, options)?
     shapes
 }
 
@@ -1161,8 +1193,8 @@ priv fn colour_hist_add(mut counts: Vec<u64>, mut sr: Vec<u64>, mut sg: Vec<u64>
     mut_total
 }
 
-pub fn prepare_colour_png(data: [u8], max_colours: u64) -> ColourModel fails { RasterError } {
-    let img = decode_png(data)?
+/// Quantized colour model from an already-decoded PNG.
+priv fn colour_model_of_img(img: PngImage, max_colours: u64) -> ColourModel {
     let w = img.width
     let h = img.height
     let n = w * h
@@ -1247,7 +1279,7 @@ pub fn prepare_colour_png(data: [u8], max_colours: u64) -> ColourModel fails { R
         weights.push(a)
     }
     let background = 255u8
-    if !img.has_alpha {
+    if !img.has_alpha && w > 1u64 && h > 1u64 {
         let border_counts: Vec<u64> = Vec.with_capacity<u64>(count)
         for _ in 0..count { border_counts.push(0u64) }
         for x in 0..w {
@@ -1273,6 +1305,27 @@ pub fn prepare_colour_png(data: [u8], max_colours: u64) -> ColourModel fails { R
         }
     }
     ColourModel { width: w, height: h, labels: labels, weights: weights, palette: palette, count: count, background: background }
+}
+
+pub fn prepare_colour_png(data: [u8], max_colours: u64) -> ColourModel fails { RasterError } {
+    let img = decode_png(data)?
+    colour_model_of_img(img, max_colours)
+}
+
+/// A PNG decoded once into both trace inputs: the outline/line-art ink field and the
+/// colour-region model.
+pub struct PngPrepared {
+    pub field: RasterField
+    pub colour: ColourModel
+}
+
+/// Decode a PNG once into both trace inputs: the default ink field (auto ink mode, no
+/// alpha cutoff) and the quantized colour model.
+pub fn png_prepare(data: [u8], max_colours: u64) -> PngPrepared fails { RasterError } {
+    let img = decode_png(data)?
+    let field = raster_field_of_img(img, INK_MODE_AUTO, 0u8)
+    let colour = colour_model_of_img(img, max_colours)
+    PngPrepared { field: field, colour: colour }
 }
 
 priv fn out_paths_duplicate(qa: [Point], qb: [Point]) -> bool {

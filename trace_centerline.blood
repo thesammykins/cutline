@@ -69,7 +69,7 @@ priv fn cl_otsu(vals: [u8]) -> f64 {
             mut_hi = t
         }
     }
-    (mut_lo + mut_hi).to_f64() * 0.5 + 0.5
+    std.f64.floor((mut_lo + mut_hi).to_f64() * 0.5) + 0.5
 }
 
 priv fn cl_bit(d: u64) -> u8 {
@@ -313,6 +313,8 @@ priv fn cl_extract_chains(skel: [u8], adj: [u8], wp: u64, hp: u64) -> Vec<ClChai
                     if cid_b != cid_a {
                         let pts: Vec<Point> = []
                         pts.push(centroids[cid_a.to_u64()])
+                        pts.push(cl_pixel_point(idx, wp))
+                        pts.push(cl_pixel_point(nidx, wp))
                         pts.push(centroids[cid_b.to_u64()])
                         chains.push(ClChain { pts: move pts, closed: false })
                     }
@@ -320,6 +322,7 @@ priv fn cl_extract_chains(skel: [u8], adj: [u8], wp: u64, hp: u64) -> Vec<ClChai
                 }
                 let pts: Vec<Point> = []
                 pts.push(centroids[cid_a.to_u64()])
+                pts.push(cl_pixel_point(idx, wp))
                 let mut_cur = nidx
                 let mut_in = d
                 let mut_steps = 1u64
@@ -341,6 +344,7 @@ priv fn cl_extract_chains(skel: [u8], adj: [u8], wp: u64, hp: u64) -> Vec<ClChai
                     mut_steps += 1u64
                     if node_flag[mut_cur] != 0u8 {
                         let cid_b = node_of[mut_cur]
+                        pts.push(cl_pixel_point(mut_cur, wp))
                         if cid_b == cid_a { mut_closed = true }
                         else { pts.push(centroids[cid_b.to_u64()]) }
                         mut_done = true
@@ -470,11 +474,10 @@ pub fn centerline_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64, options:
     out
 }
 
-/// Trace a raw ink field (0 = background, 255 = full ink, row-major `width` x `height`)
-/// into centerline cut paths. Useful for tests and non-PNG masks; `invert` and `threshold`
-/// are applied exactly as in `centerline_png`.
-pub fn centerline_field(field: [u8], width: u64, height: u64, fit_w: f64, fit_h: f64, next_id: u64, options: CenterlineOptions) -> Vec<Shape> fails { RasterError } {
-    let shapes: Vec<Shape> = []
+/// Pool a raw ink field (0 = background, 255 = full ink, row-major `width` x `height`)
+/// down to the working grid by box-max reduction, capped by `options.max_dim`; `invert`
+/// is applied during pooling.
+pub fn centerline_pool(field: [u8], width: u64, height: u64, options: CenterlineOptions) -> PooledGrid fails { RasterError } {
     if width == 0u64 || height == 0u64 || width > field.len() || height > field.len() / width {
         fail RasterError.Malformed { message: "centerline mask dimensions do not match the data" }
     }
@@ -488,7 +491,6 @@ pub fn centerline_field(field: [u8], width: u64, height: u64, fit_w: f64, fit_h:
     let gh = std.num.max<u64>(1u64, std.f64.round(height.to_f64() / reduce).to_u64())
     let invert = options.invert
     let grid: Vec<u8> = Vec.with_capacity<u8>(gw * gh)
-    let mut_max_ink = 0u64
     for gy in 0..gh {
         let y0 = gy * height / gh
         let mut_y1 = (gy + 1u64) * height / gh
@@ -508,12 +510,28 @@ pub fn centerline_field(field: [u8], width: u64, height: u64, fit_w: f64, fit_h:
                     if v > mut_best { mut_best = v }
                 }
             }
-            if mut_best > mut_max_ink { mut_max_ink = mut_best }
             grid.push(mut_best.to_u8())
         }
     }
-    if mut_max_ink == 0u64 { return shapes }
-    let cutoff = if options.threshold == 0u8 { cl_otsu(grid.view_of()) } else { options.threshold.to_f64() }
+    PooledGrid { width: gw, height: gh, data: grid }
+}
+
+/// Trace a pooled grid from `centerline_pool` into centerline cut paths fitted into
+/// `fit_w` x `fit_h` millimetres: threshold, thin, prune and fit the skeleton graph.
+pub fn centerline_pooled(grid: [u8], gw: u64, gh: u64, fit_w: f64, fit_h: f64, next_id: u64, options: CenterlineOptions) -> Vec<Shape> fails { RasterError } {
+    let shapes: Vec<Shape> = []
+    if gw * gh != grid.len() {
+        fail RasterError.Malformed { message: "pooled grid dimensions do not match the data" }
+    }
+    // A uniform field (solid fill, blank page) has no separable line art; stop before
+    // thinning degenerates into "everything is ink".
+    let hist = [0u64; 256]
+    let mut_hist = hist
+    for v in grid { mut_hist[v.to_u64()] = mut_hist[v.to_u64()] + 1u64 }
+    let mut_bins = 0u64
+    for i in 0..256u64 { if mut_hist[i] > 0u64 { mut_bins += 1u64 } }
+    if mut_bins <= 1u64 { return shapes }
+    let cutoff = if options.threshold == 0u8 { cl_otsu(grid) } else { options.threshold.to_f64() }
 
     let wp = gw + 2u64
     let hp = gh + 2u64
@@ -531,10 +549,12 @@ pub fn centerline_field(field: [u8], width: u64, height: u64, fit_w: f64, fit_h:
     }
     if mut_ink_count == 0u64 { return shapes }
 
-    // Zhang-Suen thinning to a 1-pixel skeleton.
+    // Zhang-Suen thinning to a 1-pixel skeleton. Each pass pair removes at least one
+    // pixel layer, so half the padded long side plus slack bounds the run.
+    let iter_cap = (std.num.max<u64>(wp, hp) / 2u64) + 8u64
     let mut_changed = true
     let mut_passes = 0u64
-    while mut_changed && mut_passes < 1024u64 {
+    while mut_changed && mut_passes < iter_cap {
         let r1 = cl_zs_pass(mut skel, wp, hp, 1u64)
         let r2 = cl_zs_pass(mut skel, wp, hp, 2u64)
         mut_changed = r1 + r2 > 0u64
@@ -672,5 +692,14 @@ pub fn centerline_field(field: [u8], width: u64, height: u64, fit_w: f64, fit_h:
         shapes.push(Shape { id: mut_id, tool: TOOL_CUT, name: "PNG line", visible: true, closed: ch.closed, start: mm_pts[0], segs: move segs })
         mut_id += 1u64
     }
+    shapes
+}
+
+/// Trace a raw ink field (0 = background, 255 = full ink, row-major `width` x `height`)
+/// into centerline cut paths. Useful for tests and non-PNG masks; `invert` and `threshold`
+/// are applied exactly as in `centerline_png`.
+pub fn centerline_field(field: [u8], width: u64, height: u64, fit_w: f64, fit_h: f64, next_id: u64, options: CenterlineOptions) -> Vec<Shape> fails { RasterError } {
+    let grid = centerline_pool(field, width, height, options)?
+    let shapes = centerline_pooled(grid.data.view_of(), grid.width, grid.height, fit_w, fit_h, next_id, options)?
     shapes
 }
