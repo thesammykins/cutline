@@ -281,31 +281,39 @@ priv fn out_dist_seg(p: Point, a: Point, b: Point) -> f64 {
     std.f64.sqrt(ex * ex + ey * ey)
 }
 
+priv fn out_next(i: u64, n: u64) -> u64 {
+    if i + 1u64 < n { i + 1u64 } else { 0u64 }
+}
+
+priv fn out_prev(i: u64, n: u64) -> u64 {
+    if i == 0u64 { n - 1u64 } else { i - 1u64 }
+}
+
 priv fn out_resample_uniform(points: [Point], step: f64) -> Vec<Point> {
     let n = points.len()
     let out: Vec<Point> = []
     if n < 2u64 { return out }
     let mut_total = 0.0f64
-    for i in 0..n { mut_total += Point.dist(points[i], points[(i + 1u64) % n]) }
+    for i in 0..n { mut_total += Point.dist(points[i], points[out_next(i, n)]) }
     if mut_total <= 1e-9f64 { return out }
     let count = std.num.max<u64>(3u64, std.f64.round(mut_total / std.f64.max(0.05f64, step)).to_u64())
     let spacing = mut_total / count.to_f64()
     let seg = 0u64
     let mut_seg = seg
     let mut_seg_start = 0.0f64
-    let mut_seg_len = Point.dist(points[0], points[1u64 % n])
+    let mut_seg_len = Point.dist(points[0], points[1u64])
     for k in 0..count {
         let target = k.to_f64() * spacing
         let guard = 0u64
         let mut_guard = guard
         while target > mut_seg_start + mut_seg_len && mut_guard < n {
             mut_seg_start += mut_seg_len
-            mut_seg = (mut_seg + 1u64) % n
-            mut_seg_len = Point.dist(points[mut_seg], points[(mut_seg + 1u64) % n])
+            mut_seg = out_next(mut_seg, n)
+            mut_seg_len = Point.dist(points[mut_seg], points[out_next(mut_seg, n)])
             mut_guard += 1u64
         }
         let a = points[mut_seg]
-        let b = points[(mut_seg + 1u64) % n]
+        let b = points[out_next(mut_seg, n)]
         let t = if mut_seg_len > 1e-12f64 { std.num.clamp<f64>((target - mut_seg_start) / mut_seg_len, 0.0, 1.0) } else { 0.0f64 }
         out.push(Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
     }
@@ -320,9 +328,9 @@ priv fn out_smooth_closed(points: [Point], passes: u64) -> Vec<Point> {
     for _ in 0..passes {
         let next: Vec<Point> = []
         for i in 0..n {
-            let a = cur[(i + n - 1u64) % n]
+            let a = cur[out_prev(i, n)]
             let b = cur[i]
-            let c = cur[(i + 1u64) % n]
+            let c = cur[out_next(i, n)]
             next.push(Point { x: (a.x + b.x * 2.0 + c.x) * 0.25, y: (a.y + b.y * 2.0 + c.y) * 0.25 })
         }
         cur = move next
@@ -665,8 +673,9 @@ priv fn otsu_threshold(vals: [u8]) -> f64 {
 
 priv fn edge_point(edge: u64, field: [u8], threshold: f64, wv: u64, hcount: u64) -> Point {
     if edge < hcount {
-        let x = edge % (wv - 1u64)
-        let y = edge / (wv - 1u64)
+        let step_w = (wv - 1u64).to_f64()
+        let y = std.f64.floor(edge.to_f64() / step_w).to_u64()
+        let x = edge - y * (wv - 1u64)
         let a = field[y * wv + x].to_f64()
         let b = field[y * wv + x + 1u64].to_f64()
         let d = b - a
@@ -674,8 +683,8 @@ priv fn edge_point(edge: u64, field: [u8], threshold: f64, wv: u64, hcount: u64)
         Point { x: x.to_f64() + t, y: y.to_f64() }
     } else {
         let k = edge - hcount
-        let x = k % wv
-        let y = k / wv
+        let y = std.f64.floor(k.to_f64() / wv.to_f64()).to_u64()
+        let x = k - y * wv
         let a = field[y * wv + x].to_f64()
         let b = field[(y + 1u64) * wv + x].to_f64()
         let d = b - a
@@ -937,9 +946,9 @@ priv fn out_fit_paths(paths: Vec<RawPath>, fit_w: f64, fit_h: f64, next_id: u64,
         let pn = path.poly.len()
         if pn >= 3u64 {
             for i in 0..pn {
-                let prev = path.poly[(i + pn - 1u64) % pn]
+                let prev = path.poly[out_prev(i, pn)]
                 let cur = path.poly[i]
-                let next = path.poly[(i + 1u64) % pn]
+                let next = path.poly[out_next(i, pn)]
                 if out_turn_cos(prev, cur, next) < 0.75f64 {
                     let idx = out_nearest_index(path.pts.view_of(), cur)
                     let found = false
@@ -986,7 +995,7 @@ priv fn out_fit_paths(paths: Vec<RawPath>, fit_w: f64, fit_h: f64, next_id: u64,
             let k = corners.len()
             for cidx in 0..k {
                 let a = corners[cidx]
-                let b = corners[(cidx + 1u64) % k]
+                let b = corners[out_next(cidx, k)]
                 let chain: Vec<Point> = []
                 if cidx + 1u64 < k {
                     for i in a..=b { chain.push(mm_pts[i]) }
@@ -1296,16 +1305,16 @@ priv fn out_paths_duplicate(qa: [Point], qb: [Point]) -> bool {
     if std.f64.abs(aa - ab) > maxa * 0.03f64 + 0.4f64 { return false }
     let pa = 0.0f64
     let mut_pa = pa
-    for i in 0..na { mut_pa += Point.dist(qa[i], qa[(i + 1u64) % na]) }
+    for i in 0..na { mut_pa += Point.dist(qa[i], qa[out_next(i, na)]) }
     let pb = 0.0f64
     let mut_pb = pb
-    for i in 0..nb { mut_pb += Point.dist(qb[i], qb[(i + 1u64) % nb]) }
+    for i in 0..nb { mut_pb += Point.dist(qb[i], qb[out_next(i, nb)]) }
     let maxp = std.f64.max(mut_pa, mut_pb)
     if std.f64.abs(mut_pa - mut_pb) > maxp * 0.03f64 + 0.5f64 { return false }
     for p in qa {
         let mut_d = 1e30f64
         for i in 0..nb {
-            let d = out_dist_seg(p, qb[i], qb[(i + 1u64) % nb])
+            let d = out_dist_seg(p, qb[i], qb[out_next(i, nb)])
             if d < mut_d { mut_d = d }
         }
         if mut_d > 0.9f64 { return false }
@@ -1313,7 +1322,7 @@ priv fn out_paths_duplicate(qa: [Point], qb: [Point]) -> bool {
     for p in qb {
         let mut_d = 1e30f64
         for i in 0..na {
-            let d = out_dist_seg(p, qa[i], qa[(i + 1u64) % na])
+            let d = out_dist_seg(p, qa[i], qa[out_next(i, na)])
             if d < mut_d { mut_d = d }
         }
         if mut_d > 0.9f64 { return false }
