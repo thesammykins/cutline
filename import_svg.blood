@@ -40,6 +40,36 @@ priv fn attr_of(attrs: [Attr], name: str) -> Option<str> {
     Option<str>.None
 }
 
+/// True when a style attribute hides the element: `display` followed by optional
+/// whitespace, a colon, optional whitespace and `none` (exporters emit lowercase).
+priv fn style_display_none(style: str) -> bool {
+    let i = 0u64
+    while i < style.len() {
+        if find_sub(style, i, "display") is .Some(at) {
+            let j = at + 7u64
+            while j < style.len() && is_space(style.byte(j)) { j += 1u64 }
+            if j < style.len() && style.byte(j) == 58u8 {
+                j += 1u64
+                while j < style.len() && is_space(style.byte(j)) { j += 1u64 }
+                if j + 4u64 <= style.len() && style[j..j + 4u64] == "none" { return true }
+            }
+            i = at + 1u64
+        } else {
+            return false
+        }
+    }
+    false
+}
+
+/// Hidden elements must not be cut: display="none", a style display:none
+/// declaration, or visibility="hidden"/"collapse".
+priv fn attrs_hidden(attrs: [Attr]) -> bool {
+    if (attr_of(attrs, "display") ?? "") == "none" { return true }
+    let vis = attr_of(attrs, "visibility") ?? ""
+    if vis == "hidden" || vis == "collapse" { return true }
+    style_display_none(attr_of(attrs, "style") ?? "")
+}
+
 priv fn parse_number_prefix(s: str, from_i: u64) -> (f64, u64, bool) {
     let mut_i = from_i
     let i = mut_i
@@ -118,6 +148,12 @@ priv fn tag_name_end(s: str, start: u64) -> u64 {
     i
 }
 
+/// Strip an XML namespace prefix from a tag name ("svg:rect" -> "rect"); a name
+/// without a colon is returned unchanged.
+priv fn strip_ns(name: str) -> str {
+    if find_byte(name, 0u64, 58u8) is .Some(at) { name[at + 1u64..].clone() } else { name.clone() }
+}
+
 priv fn parse_attrs(s: str, from: u64, to: u64) -> Vec<Attr> {
     let out: Vec<Attr> = []
     let i = from
@@ -163,7 +199,7 @@ priv fn find_root_svg(text: str) -> Option<(u64, u64, u64, Vec<Attr>)> {
         let name_start = lt + 1u64
         if text.byte(name_start) == 47u8 { i = lt + 2u64; continue }
         let name_end = tag_name_end(text, name_start)
-        if name_end <= n && text[name_start..name_end] == "svg" {
+        if name_end <= n && strip_ns(text[name_start..name_end].clone()) == "svg" {
             let gt = find_tag_end(text, name_end) ?? n
             let attrs = parse_attrs(text, name_end, gt)
             return Option<(u64, u64, u64, Vec<Attr>)>.Some((name_end, gt, gt + 1u64, attrs))
@@ -597,6 +633,10 @@ pub fn import_svg(text: str, next_id: u64) -> Vec<Shape> fails { ImportError } {
 
     let shapes: Vec<Shape> = []
     let groups: Vec<Xf> = []
+    // Parallel to `groups`: whether each open group hides its subtree, plus how many
+    // hidden groups are currently open. Geometry is emitted only at depth zero.
+    let hidden_groups: Vec<bool> = []
+    let hidden_depth = 0u64
     let id = next_id
     let i = root.2
     let n = text.len()
@@ -616,27 +656,34 @@ pub fn import_svg(text: str, next_id: u64) -> Vec<Shape> fails { ImportError } {
         let closing = text.byte(lt + 1u64) == 47u8
         let ns = if closing { lt + 2u64 } else { lt + 1u64 }
         let ne = tag_name_end(text, ns)
-        let tag = text[ns..ne]
+        let tag = strip_ns(text[ns..ne].clone())
         let gt = find_tag_end(text, ne) ?? n
         let self_close = gt > ne && text.byte(gt - 1u64) == 47u8
         let content_end = if self_close { gt - 1u64 } else { gt }
         if closing {
-            if (tag == "g" || tag == "svg") && groups.len() > 0u64 { let _ = groups.pop() ?? Xf.id() }
+            if (tag == "g" || tag == "svg") && groups.len() > 0u64 {
+                let _ = groups.pop() ?? Xf.id()
+                if hidden_groups.pop() ?? false { hidden_depth -= 1u64 }
+            }
             i = gt + 1u64
             continue
         }
         let attrs = parse_attrs(text, ne, content_end)
-        let hidden = (attr_of(attrs, "display") ?? "") == "none"
+        let hidden = attrs_hidden(attrs)
         let local_xf = parse_transform(attr_of(attrs, "transform") ?? "")
         let parent = if groups.len() > 0u64 { groups[groups.len() - 1u64] } else { Xf.id() }
         let combined = xf_mul(parent, local_xf)
         if tag == "g" || tag == "svg" {
-            if !self_close { groups.push(combined) }
-        } else if !hidden && tag == "path" {
+            if !self_close {
+                groups.push(combined)
+                hidden_groups.push(hidden)
+                if hidden { hidden_depth += 1u64 }
+            }
+        } else if !hidden && hidden_depth == 0u64 && tag == "path" {
             let d = attr_of(attrs, "d") ?? ""
             let world = xf_mul(root_xf, combined)
             id = parse_path(d, mut shapes, world, id)
-        } else if !hidden {
+        } else if !hidden && hidden_depth == 0u64 {
             let world = xf_mul(root_xf, combined)
             id = primitive_shape(tag, attrs, mut shapes, world, id)
         }

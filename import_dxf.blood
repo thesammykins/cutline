@@ -53,6 +53,7 @@ pub fn import_dxf(text: str, next_id: u64) -> Vec<Shape> fails { ImportError } {
     let unit = 1.0f64
     let mut_unit = unit
     for i in 0..n {
+        // Note: "$$" is Blood's escape for a literal "$", so this compares "$INSUNITS".
         if codes[i] == 9i64 && values[i] == "$$INSUNITS" && i + 1u64 < n {
             let u = dxf_int(values[i + 1u64])
             if u == 1i64 { mut_unit = 25.4 }
@@ -63,6 +64,29 @@ pub fn import_dxf(text: str, next_id: u64) -> Vec<Shape> fails { ImportError } {
         }
     }
 
+    // Record for each pair whether it lies inside the ENTITIES section: a (0, "SECTION")
+    // pair followed by a (2, name) pair opens a section and (0, "ENDSEC") closes it.
+    // Entities elsewhere (BLOCKS definitions in particular) sit at definition
+    // coordinates, not placed drawing geometry, so the entity loop must skip them.
+    let in_entities: Vec<bool> = []
+    let awaiting_name = false
+    let in_ents = false
+    for j in 0..n {
+        if codes[j] == 0i64 {
+            if values[j] == "SECTION" {
+                in_ents = false
+                awaiting_name = true
+            } else if values[j] == "ENDSEC" {
+                in_ents = false
+                awaiting_name = false
+            }
+        } else if codes[j] == 2i64 && awaiting_name {
+            in_ents = values[j] == "ENTITIES"
+            awaiting_name = false
+        }
+        in_entities.push(in_ents)
+    }
+
     let shapes: Vec<Shape> = []
     let id = next_id
     let i = 0u64
@@ -71,10 +95,16 @@ pub fn import_dxf(text: str, next_id: u64) -> Vec<Shape> fails { ImportError } {
     let poly_pts: Vec<Point> = []
     while i < n {
         if codes[i] != 0i64 { i += 1u64; continue }
+        if !in_entities[i] {
+            i += 1u64
+            while i < n && codes[i] != 0i64 { i += 1u64 }
+            continue
+        }
         let ent = values[i]
         // Collect field pairs until the next group code 0.
         let x1 = 0.0f64; let y1 = 0.0f64; let x2 = 0.0f64; let y2 = 0.0f64
         let radius = 0.0f64; let a0 = 0.0f64; let a1 = 0.0f64
+        let q0 = 0.0f64; let q1 = 0.0f64
         let flags = 0i64
         let pts: Vec<Point> = []
         i += 1u64
@@ -91,8 +121,11 @@ pub fn import_dxf(text: str, next_id: u64) -> Vec<Shape> fails { ImportError } {
             else if c == 40i64 { radius = dxf_num(v) }
             else if c == 50i64 { a0 = dxf_num(v) }
             else if c == 51i64 { a1 = dxf_num(v) }
+            else if c == 41i64 { q0 = dxf_num(v) }
+            else if c == 42i64 { q1 = dxf_num(v) }
             else if c == 70i64 { flags = dxf_int(v) }
-            // Group code 42 is a bulge; straight segments are used for now.
+            // Group code 42 is a bulge on polyline vertices (straight segments are
+            // used for now) and the end parameter on ELLIPSE.
             i += 1u64
         }
         if ent == "LINE" {
@@ -114,18 +147,27 @@ pub fn import_dxf(text: str, next_id: u64) -> Vec<Shape> fails { ImportError } {
             id = dxf_finish_segment(mut shapes, apts, false, id)
         } else if ent == "ELLIPSE" {
             // 10/20 = center, 11/21 = major axis endpoint relative to center, 40 = ratio.
+            // 41/42 = start/end parameter; absent (0/0) or a full 2*pi sweep means a
+            // closed ellipse, anything else sweeps an open arc.
             let mx = x2 * mut_unit; let my = y2 * mut_unit
             let rx_v = std.f64.hypot(mx, my)
             let ry_v = rx_v * radius
             let rot = std.f64.atan2(my, mx) * 57.29577951308232
+            let full = q0 == 0.0 && (q1 == 0.0 || q1 >= 6.283185307179586 - 1e-6)
+            let end = q1
+            if end <= q0 { end += 6.283185307179586 }
             let epts: Vec<Point> = []
             for j in 0..=72u64 {
-                let a = 6.283185307179586 * j.to_f64() / 72.0
+                let a = if full { 6.283185307179586 * j.to_f64() / 72.0 } else { q0 + (end - q0) * j.to_f64() / 72.0 }
                 let ex = rx_v * std.f64.cos(a); let ey = ry_v * std.f64.sin(a)
                 let r = rot * 0.017453292519943295
                 epts.push(Point { x: x1 * mut_unit + ex * std.f64.cos(r) - ey * std.f64.sin(r), y: y1 * mut_unit + ex * std.f64.sin(r) + ey * std.f64.cos(r) })
             }
-            id = dxf_finish_loop(mut shapes, epts, id, "DXF ellipse")
+            if full {
+                id = dxf_finish_loop(mut shapes, epts, id, "DXF ellipse")
+            } else {
+                id = dxf_finish_segment(mut shapes, epts, false, id)
+            }
         } else if ent == "POLYLINE" {
             poly_active = true
             poly_closed = (flags & 1i64) == 1i64
