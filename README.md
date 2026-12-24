@@ -8,18 +8,18 @@ Cutline is a native macOS and Windows desktop app for drawing, importing and arr
 
 ## Status
 
-Cutline is a **v0.5 preview**. It is usable today for vector design and FCM export, but it does not yet cover everything CanvasWorkspace does. The honest list:
+Cutline is a **v0.6 preview**. It is usable today for vector design and FCM export, but it does not yet cover everything CanvasWorkspace does. The honest list:
 
-| Area | v0.5 |
+| Area | v0.6 |
 |---|---|
 | Draw | Rectangle, ellipse, polygon, line and freehand paths on every CanvasWorkspace artboard: 12×12 and 12×24 mats, A4, Letter, Postcard, A3 and Ledger in both orientations, and rolled material (12×36 in default) in both orientations. The canvas shows the cuttable area inside the mat margins |
 | Design | Draw rectangles, ellipses, polygons, lines and freehand paths from scratch; select/marquee/Shift-click, drag, uniform corner scaling, rotate 90°, flip, duplicate, delete, nudge, centre, layer visibility, undo/redo, pan/zoom |
-| Import | SVG (paths, shapes, groups, transforms, smooth cubic arcs), ASCII DXF (lines, polylines, circles, arcs, ellipses), PNG raster tracing (1/2/4/8/16-bit grayscale, indexed, RGB and alpha; outline or line-art centerline; automatic or manual threshold, invert and detail grid), FCM/VCM including CanvasWorkspace grouped pieces with correct transform units, `.cutline` projects (including old v0.1 projects). Imports that fall outside the cut area are scaled and centred into it |
+| Import | SVG (paths, shapes, groups, transforms, smooth cubic arcs), ASCII DXF (lines, polylines, circles, arcs, ellipses), PNG raster tracing (1/2/4/8/16-bit grayscale, indexed, RGB and alpha; colour-region tracing by default including interior logos and text, plus outline and line-art centerline modes; automatic or manual threshold, invert and detail grid), FCM/VCM including CanvasWorkspace grouped pieces with correct transform units, `.cutline` projects (including old v0.1 projects). Imports that fall outside the cut area are scaled and centred into it |
 | Export | CanvasWorkspace-style single-piece FCM with grouped paths, correct cuttable-area page size, transform units, thumbnail and piece/outline data; `.cutline` project files |
 | Layers | Flat object list with visibility and selection |
 | Device | USB detection and identification of a connected ScanNCut on macOS and Windows. On Windows it distinguishes "no cutter" from "cutter found, driver needed"; see [Windows USB notes](docs/USB_WINDOWS.md) |
 | Send to cutter | Experimental. The app builds and sends Brother's `@BCCL EXECUTE FUNCTION=FCMDOWNLOAD` frame with the raw FCM and reads until a `COMPLETE` reply. After a successful send the button becomes Sent and further sends are blocked until the design changes or Send again is chosen, since each send adds another pattern/layer on the cutter. See [USB protocol](docs/USB_PROTOCOL.md) |
-| Not yet | Text, colour separation, crop/DPI controls, SVG text, DXF bulges/splines, rhinestones, seam allowance, print-to-cut registration marks, pattern library, custom roll lengths/large tiling, Wi-Fi transfer, CWPRJ import, arbitrary line patterns |
+| Not yet | Text, crop/DPI controls, SVG text, DXF bulges/splines, rhinestones, seam allowance, print-to-cut registration marks, pattern library, custom roll lengths/large tiling, Wi-Fi transfer, CWPRJ import, arbitrary line patterns |
 
 The FCM reader/writer is checked against real files: parsing and re-encoding `line_cut_REFERENCE.fcm` from `svg2fcm` and the supplied CanvasWorkspace `bninja logo.fcm` are byte-identical, and newly built FCMs survive an encode → parse → shape round trip with exact millimetre coordinates. See [FCM compatibility notes](docs/FCM_COMPAT.md).
 
@@ -67,7 +67,7 @@ Reconnect USB and press **Refresh** after the driver is installed. An unsigned c
 - Pick a mat or artboard at the top of the right panel. The outer border is the full mat; the blue outline is the cuttable area after CanvasWorkspace's margins. Exact sizes and margins are in [docs/MATS.md](docs/MATS.md).
 - New shapes default to **Cut**. Select one or more shapes and use the Selection card to mark them Cut, Draw or Score; the canvas colour follows the tool.
 - `Import` accepts `.svg`, `.dxf`, `.png`, `.fcm`, `.vcm` and `.cutline`. Imported designs are kept in place when they fit inside the cut area; ones that are outside or too large are uniformly scaled and centred inside it.
-- PNG imports decode 1/2/4/8/16-bit non-interlaced grayscale, indexed, RGB and alpha PNGs, fitted to the cut area. **Outline** traces closed cut contours around ink with subpixel marching squares and corner-preserving cubics; **Line art** thins strokes to single open or closed centerlines for line drawings. **Threshold** is automatic (Otsu) at 0 or a manual ink cutoff at 1–255; **Invert** swaps ink and background; **Detail** sets the working grid from 180 to 900 px. Changing these controls while a traced import is selected re-traces it in place. Interlaced PNGs and inputs above 16 megapixels are rejected with a message.
+- PNG imports decode 1/2/4/8/16-bit non-interlaced grayscale, indexed, RGB and alpha PNGs, fitted to the cut area. **Colour** (default) separates the image into up to 8 flat colour regions, traces region boundaries while de-duplicating shared edges (including logos, letters and details inside solid or transparent backgrounds), and smooths them with subpixel marching squares plus least-squares cubic fitting. **Outline** traces luminance (or alpha for transparent art) around ink, using the same fitted curves; **Line art** thins strokes to single open or closed centerlines for line drawings. In Colour mode only **Detail** is shown (180–900 px working grid). Outline and Line art also expose **Threshold** (automatic Otsu at 0, or a manual ink cutoff 1–255) and **Invert** (swap ink and background). Changing these controls while a traced import is selected re-traces it in place from a cached decode. Interlaced PNGs and inputs above 16 megapixels are rejected with a message.
 - `Export FCM` writes the file to save to a USB stick (machine: **Retrieve Data → USB**) or to the machine's memory.
 - `Send to cutter` exports an FCM in memory and tries the USB cable transfer. The cutter only receives the design; it never starts cutting from the computer.
 
@@ -83,7 +83,7 @@ Everything app-facing is Blood. The only C / Objective-C is a small platform shi
 | `fcm.blood` | FCM/VCM parser and encoder, thumbnail generator, model ↔ FCM conversion |
 | `import_svg.blood` | Dependency-free SVG geometry importer |
 | `import_dxf.blood` | ASCII DXF importer |
-| `import_raster.blood` | PNG decoder, ink-field preparation and outline tracer |
+| `import_raster.blood` | PNG decoder, colour-region tracer, ink-field preparation and fitted outline tracer |
 | `trace_centerline.blood` | Skeleton/centerline tracer for line-art PNGs |
 | `project.blood` | `.cutline` plain-text project format |
 | `usb.blood` | USB service, device states, frame builder and response handling |

@@ -44,7 +44,7 @@ library.
 | Authenticode signature | none (`Security Directory` is empty in the PE header); expected, see below |
 
 The v0.4.0 and v0.4.1 files have the same layout, GUI subsystem and zero
-log4cplus matches; the v0.5.0 package keeps the same layout, resources and
+log4cplus matches; the v0.5.0 and later packages keep the same layout, resources and
 no-log4cplus contents. The release workflow enforces these checks with
 `packaging/verify_windows_zip.py` before upload. The v0.3.2 console executable
 also contained no log4cplus strings, so even the old build did not generate
@@ -98,7 +98,7 @@ Get-AuthenticodeSignature .\Cutline.exe | Format-List Status,StatusMessage
 Get-FileHash .\Cutline.exe -Algorithm SHA256
 ```
 
-Expected: FileVersion and ProductVersion `0.5.0` (or the current release),
+Expected: FileVersion and ProductVersion `0.6.0` (or the current release),
 `Status: NotSigned`, and a SHA-256 that matches the release you downloaded.
 Extract the zip with Explorer (or `Expand-Archive`) and run `Cutline.exe` from a
 local folder such as `%USERPROFILE%\Downloads\Cutline\`, not from inside the zip

@@ -93,7 +93,8 @@ priv struct State {
     png_field_w: u64 = 0u64
     png_field_h: u64 = 0u64
     png_ids: Vec<u64> = []
-    png_mode: u8 = 0u8
+    png_colour: ColourModel = ColourModel { width: 0u64, height: 0u64, labels: [], weights: [], palette: [], count: 0u64, background: 255u8 }
+    png_mode: u8 = 2u8
     png_threshold: u8 = 0u8
     png_grid: u64 = 600u64
     png_invert: bool = false
@@ -446,9 +447,21 @@ priv fn trace_png_field(s: State, field: [u8], fw: u64, fh: u64, mode: u8, thres
     shapes
 }
 
+priv fn trace_png_current(s: State) -> Vec<Shape> fails { RasterError } {
+    let fit_w = std.f64.max(10.0, s.cut_width() - 12.0)
+    let fit_h = std.f64.max(10.0, s.cut_height() - 12.0)
+    if s.png_mode == 2u8 {
+        let shapes = trace_colour_prepared(s.png_colour.labels.view_of(), s.png_colour.weights.view_of(), s.png_colour.palette.view_of(), s.png_colour.count, s.png_colour.background, s.png_colour.width, s.png_colour.height, fit_w, fit_h, s.next_id, TraceOptions { threshold: 0u8, invert: false, max_grid: s.png_grid, min_area: 0.5f64, ink_mode: INK_MODE_AUTO, alpha_threshold: 0u8, simplify: 0.35f64, resample_step: 1.8f64 })?
+        return shapes
+    }
+    let shapes = trace_png_field(s, s.png_field.view_of(), s.png_field_w, s.png_field_h, s.png_mode, s.png_threshold, s.png_invert, s.png_grid)?
+    shapes
+}
+
 priv fn retrace_png(mut s: State) {
-    if s.png_field.len() == 0u64 || s.png_field_w == 0u64 || s.png_field_h == 0u64 { return }
-    let shapes = trace_png_field(s, s.png_field.view_of(), s.png_field_w, s.png_field_h, s.png_mode, s.png_threshold, s.png_invert, s.png_grid) catch {
+    if s.png_mode == 2u8 && s.png_colour.count == 0u64 { return }
+    if s.png_mode != 2u8 && (s.png_field.len() == 0u64 || s.png_field_w == 0u64 || s.png_field_h == 0u64) { return }
+    let shapes = trace_png_current(s) catch {
         RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
         RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
     }
@@ -479,6 +492,8 @@ priv fn retrace_png(mut s: State) {
     s.dirty = true
     if count == 0u64 {
         s.status = "No printable shapes found in PNG"
+    } else if s.png_mode == 2u8 {
+        s.status = "Colour traced: ${count} paths"
     } else if s.png_mode == 1u8 {
         s.status = "Line art traced: ${count} paths"
     } else {
@@ -528,19 +543,26 @@ priv fn import_file(mut s: State) needs { std.sys.Fs, DialogSys } {
             RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
             RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
         }
-        let fw = field.width
-        let fh = field.height
-        let ink = move field.ink
-        let shapes = trace_png_field(s, ink.view_of(), fw, fh, 0u8, 0u8, false, 600u64) catch {
+        let model = prepare_colour_png(bytes, 8u64) catch {
+            RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
+            RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
+        }
+        let fit_w = std.f64.max(10.0, s.cut_width() - 12.0)
+        let fit_h = std.f64.max(10.0, s.cut_height() - 12.0)
+        let shapes = trace_colour_prepared(model.labels.view_of(), model.weights.view_of(), model.palette.view_of(), model.count, model.background, model.width, model.height, fit_w, fit_h, s.next_id, TraceOptions { threshold: 0u8, invert: false, max_grid: 600u64, min_area: 0.5f64, ink_mode: INK_MODE_AUTO, alpha_threshold: 0u8, simplify: 0.35f64, resample_step: 1.8f64 }) catch {
             RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
             RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
         }
         if shapes.len() == 0u64 { s.status = "No printable shapes found in PNG"; return }
+        let fw = field.width
+        let fh = field.height
+        let ink = move field.ink
         s.png_path = path.clone()
         s.png_field = move ink
         s.png_field_w = fw
         s.png_field_h = fh
-        s.png_mode = 0u8
+        s.png_colour = move model
+        s.png_mode = 2u8
         s.png_threshold = 0u8
         s.png_grid = 600u64
         s.png_invert = false
@@ -577,8 +599,9 @@ priv fn open_project_at(mut s: State, path: str) needs { std.sys.Fs } {
     s.png_field.clear()
     s.png_field_w = 0u64
     s.png_field_h = 0u64
+    s.png_colour = ColourModel.empty()
     s.png_ids.clear()
-    s.png_mode = 0u8
+    s.png_mode = 2u8
     s.png_threshold = 0u8
     s.png_grid = 600u64
     s.png_invert = false
@@ -1103,8 +1126,9 @@ priv fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, Us
             s.png_field.clear()
             s.png_field_w = 0u64
             s.png_field_h = 0u64
+            s.png_colour = ColourModel.empty()
             s.png_ids.clear()
-            s.png_mode = 0u8
+            s.png_mode = 2u8
             s.png_threshold = 0u8
             s.png_grid = 600u64
             s.png_invert = false
@@ -1475,14 +1499,19 @@ priv fn draw_right(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             v.col("png_card", ui.Box { w: .Fill, style: card, gap: 4.0 }) { mut v =>
                 v.row("png_mode", ui.Box { gap: 6.0 }) { mut v =>
                     ui.kit.button(mut v, "outline", "Outline", ui.kit.ButtonStyle { kind: if s.png_mode == 0u8 { .Primary } else { .Secondary }, size: .Sm, radius: 7.0 }, .Dark, .SetPngMode(0u8))
+                    ui.kit.button(mut v, "colour", "Colour", ui.kit.ButtonStyle { kind: if s.png_mode == 2u8 { .Primary } else { .Secondary }, size: .Sm, radius: 7.0 }, .Dark, .SetPngMode(2u8))
                     ui.kit.button(mut v, "lineart", "Line art", ui.kit.ButtonStyle { kind: if s.png_mode == 1u8 { .Primary } else { .Secondary }, size: .Sm, radius: 7.0 }, .Dark, .SetPngMode(1u8))
-                    ui.kit.button(mut v, "invert", "Invert", ui.kit.ButtonStyle { kind: if s.png_invert { .Primary } else { .Secondary }, size: .Sm, radius: 7.0 }, .Dark, .TogglePngInvert)
+                    if s.png_mode != 2u8 {
+                        ui.kit.button(mut v, "invert", "Invert", ui.kit.ButtonStyle { kind: if s.png_invert { .Primary } else { .Secondary }, size: .Sm, radius: 7.0 }, .Dark, .TogglePngInvert)
+                    }
                 }
-                v.row("png_th", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                    let th_label = if s.png_threshold == 0u8 { "Threshold · Auto" } else { "Threshold · ${s.png_threshold}" }
-                    v.text("th_label", th_label, meta)
-                    v.space()
-                    ui.kit.slider(mut v, "th_slider", "Threshold", s.png_threshold.to_f32(), ui.kit.SliderSpec { min: 0.0f32, max: 255.0f32, step: 1.0f32, width: 140.0f32 }, .Dark, |x| .SetPngThreshold(std.num.clamp<u64>(x.to_u64(), 0u64, 255u64).to_u8()))
+                if s.png_mode != 2u8 {
+                    v.row("png_th", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                        let th_label = if s.png_threshold == 0u8 { "Threshold · Auto" } else { "Threshold · ${s.png_threshold}" }
+                        v.text("th_label", th_label, meta)
+                        v.space()
+                        ui.kit.slider(mut v, "th_slider", "Threshold", s.png_threshold.to_f32(), ui.kit.SliderSpec { min: 0.0f32, max: 255.0f32, step: 1.0f32, width: 140.0f32 }, .Dark, |x| .SetPngThreshold(std.num.clamp<u64>(x.to_u64(), 0u64, 255u64).to_u8()))
+                    }
                 }
                 v.row("png_grid", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                     v.text("grid_label", "Detail · ${s.png_grid} px", meta)
