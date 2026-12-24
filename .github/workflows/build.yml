@@ -61,13 +61,13 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\sign-driver.ps1 -VerifyInstall
       - name: Stage Windows package
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist\Cutline\drivers\windows | Out-Null
-          Copy-Item dist\cutline.exe dist\Cutline\Cutline.exe
-          Copy-Item README.md dist\Cutline\README.md
-          Copy-Item LICENSE dist\Cutline\LICENSE
-          Copy-Item dist\driver\* dist\Cutline\drivers\windows\
-          Compress-Archive -Path dist\Cutline -DestinationPath dist\cutline-windows-x86_64.zip -Force
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File packaging\windows\stage-package.ps1 -Exe dist\cutline.exe
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Verify Windows package
+        shell: pwsh
+        run: python packaging\verify_windows_zip.py dist\cutline-windows-x86_64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: cutline-windows-x86_64

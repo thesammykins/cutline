@@ -1,8 +1,8 @@
 /// Dependency-free PNG raster-to-outline importer.
 ///
-/// Decodes 8-bit PNGs (grayscale, RGB, palette, or alpha), thresholds dark/opaque pixels
-/// into a reduced binary grid, traces closed pixel-boundary loops, simplifies them, and
-/// converts the result to millimetre cut shapes fitted to the requested box.
+/// Decodes 1/2/4/8/16-bit non-interlaced PNGs (grayscale, RGB, indexed palette, or alpha),
+/// thresholds dark/opaque pixels into a reduced working grid, traces closed subpixel
+/// contours, simplifies and smooths them, and fits the result into millimetres.
 namespace cutline
 
 pub enum RasterError {
@@ -15,6 +15,13 @@ priv struct PngImage {
     pub height: u64
     pub rgba: Vec<u8>
     pub has_alpha: bool
+}
+
+/// Full-resolution ink field decoded from a PNG (0 = no ink, 255 = full ink).
+pub struct RasterField {
+    pub width: u64
+    pub height: u64
+    pub ink: Vec<u8>
 }
 
 priv fn be32(d: [u8], at: u64) -> u32 {
@@ -32,6 +39,27 @@ priv fn paeth(a: i32, b: i32, c: i32) -> i32 {
     let pb = std.i32.abs(p - b)
     let pc = std.i32.abs(p - c)
     if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+priv fn sample_raw(row: [u8], index: u64, bit_depth: u8) -> u32 {
+    if bit_depth == 16u8 {
+        row[index * 2u64].to_u32()
+    } else if bit_depth == 8u8 {
+        row[index].to_u32()
+    } else {
+        let bit = index * bit_depth.to_u64()
+        let byte_at = bit / 8u64
+        let shift = 8u64 - bit_depth.to_u64() - (bit % 8u64)
+        let mask = (1u32 << bit_depth.to_u32()) - 1u32
+        (row[byte_at].to_u32() >> shift.to_u32()) & mask
+    }
+}
+
+priv fn sample_gray8(row: [u8], index: u64, bit_depth: u8) -> u32 {
+    let raw = sample_raw(row, index, bit_depth)
+    if bit_depth == 8u8 || bit_depth == 16u8 { return raw }
+    let maxv = (1u32 << bit_depth.to_u32()) - 1u32
+    (raw * 255u32 + maxv / 2u32) / maxv
 }
 
 priv fn decode_png(data: [u8]) -> PngImage fails { RasterError } {
@@ -95,23 +123,37 @@ priv fn decode_png(data: [u8]) -> PngImage fails { RasterError } {
     if mut_w * mut_h > 16000000u64 {
         fail RasterError.Unsupported { message: "PNG is larger than 16 megapixels" }
     }
-    if mut_il != 0u8 { fail RasterError.Unsupported { message: "interlaced PNGs are not supported" } }
-    if mut_bd != 8u8 && mut_bd != 16u8 { fail RasterError.Unsupported { message: "only 8-bit and 16-bit PNGs are supported" } }
+    if mut_il != 0u8 {
+        fail RasterError.Unsupported { message: "interlaced (Adam7) PNGs are not supported; re-save without interlacing" }
+    }
+    if mut_bd != 1u8 && mut_bd != 2u8 && mut_bd != 4u8 && mut_bd != 8u8 && mut_bd != 16u8 {
+        fail RasterError.Unsupported { message: "unsupported PNG bit depth ${mut_bd}; expected 1, 2, 4, 8 or 16" }
+    }
     let channels = if mut_ct == 0u8 || mut_ct == 3u8 { 1u64 }
         else if mut_ct == 2u8 { 3u64 }
         else if mut_ct == 4u8 { 2u64 }
         else if mut_ct == 6u8 { 4u64 }
-        else { fail RasterError.Unsupported { message: "unsupported PNG colour type" } }
-    if mut_ct == 3u8 && mut_bd != 8u8 {
-        fail RasterError.Unsupported { message: "palette PNGs with non-8-bit depth are not supported" }
+        else { fail RasterError.Unsupported { message: "unsupported PNG colour type ${mut_ct}" } }
+    let depth_ok = if mut_ct == 0u8 {
+        true
+    } else if mut_ct == 3u8 {
+        mut_bd == 1u8 || mut_bd == 2u8 || mut_bd == 4u8 || mut_bd == 8u8
+    } else {
+        mut_bd == 8u8 || mut_bd == 16u8
+    }
+    if !depth_ok {
+        fail RasterError.Unsupported { message: "PNG colour type ${mut_ct} cannot use bit depth ${mut_bd}" }
     }
     if mut_ct == 3u8 && palette.len() < 3u64 {
-        fail RasterError.Unsupported { message: "palette PNG has no palette" }
+        fail RasterError.Unsupported { message: "indexed PNG has no palette" }
+    }
+    if mut_ct == 3u8 && (palette.len() % 3u64 != 0u64 || palette.len() > 768u64) {
+        fail RasterError.Malformed { message: "bad PNG palette length" }
     }
     if idat.len() == 0u64 { fail RasterError.Malformed { message: "PNG has no image data" } }
-    let sample_bytes = if mut_bd == 16u8 { 2u64 } else { 1u64 }
-    let bpp = channels * sample_bytes
-    let stride = mut_w * bpp
+    let row_bits = mut_w * channels * mut_bd.to_u64()
+    let stride = (row_bits + 7u64) / 8u64
+    let bpp = std.num.max<u64>(1u64, (channels * mut_bd.to_u64() + 7u64) / 8u64)
     let raw_len = mut_h * (stride + 1u64)
     if raw_len > 128000000u64 { fail RasterError.Unsupported { message: "PNG image data is too large" } }
     let inflated = std.compress.deflate.inflate_zlib(idat.view_of(), std.compress.deflate.Options { max_out: raw_len, size_hint: raw_len }) catch {
@@ -145,36 +187,48 @@ priv fn decode_png(data: [u8]) -> PngImage fails { RasterError } {
                 else { (x.to_i32() + paeth(left.to_i32(), up.to_i32(), ul.to_i32())).to_u32() & 255u32 }
             row.set(k, v.to_u8())
         }
+        let row_view = row.view_of()
         for x in 0..mut_w {
-            let k = x * bpp
-            let mut_r = row.byte(k).to_u32()
-            let mut_g = mut_r
-            let mut_b = mut_r
-            let mut_a = 255u32
-            if mut_ct == 2u8 {
-                mut_g = row.byte(k + sample_bytes).to_u32()
-                mut_b = row.byte(k + sample_bytes * 2u64).to_u32()
+            let pix = x * channels
+            let r = 0u32
+            let g = 0u32
+            let b = 0u32
+            let a = 255u32
+            if mut_ct == 0u8 {
+                let v = sample_gray8(row_view, pix, mut_bd)
+                r = v
+                g = v
+                b = v
+            } else if mut_ct == 2u8 {
+                r = sample_raw(row_view, pix, mut_bd)
+                g = sample_raw(row_view, pix + 1u64, mut_bd)
+                b = sample_raw(row_view, pix + 2u64, mut_bd)
             } else if mut_ct == 3u8 {
-                let idx = row.byte(k).to_u64()
+                let idx = sample_raw(row_view, pix, mut_bd).to_u64()
                 if idx * 3u64 + 2u64 >= palette.len() {
                     fail RasterError.Malformed { message: "PNG palette index out of range" }
                 }
-                mut_r = palette[idx * 3u64].to_u32()
-                mut_g = palette[idx * 3u64 + 1u64].to_u32()
-                mut_b = palette[idx * 3u64 + 2u64].to_u32()
-                if idx < trns.len() { mut_a = trns[idx].to_u32() }
+                r = palette[idx * 3u64].to_u32()
+                g = palette[idx * 3u64 + 1u64].to_u32()
+                b = palette[idx * 3u64 + 2u64].to_u32()
+                if idx < trns.len() { a = trns[idx].to_u32() }
             } else if mut_ct == 4u8 {
-                mut_a = row.byte(k + sample_bytes).to_u32()
-            } else if mut_ct == 6u8 {
-                mut_g = row.byte(k + sample_bytes).to_u32()
-                mut_b = row.byte(k + sample_bytes * 2u64).to_u32()
-                mut_a = row.byte(k + sample_bytes * 3u64).to_u32()
+                let v = sample_raw(row_view, pix, mut_bd)
+                r = v
+                g = v
+                b = v
+                a = sample_raw(row_view, pix + 1u64, mut_bd)
+            } else {
+                r = sample_raw(row_view, pix, mut_bd)
+                g = sample_raw(row_view, pix + 1u64, mut_bd)
+                b = sample_raw(row_view, pix + 2u64, mut_bd)
+                a = sample_raw(row_view, pix + 3u64, mut_bd)
             }
-            if mut_a < 250u32 { mut_has_alpha = true }
-            rgba.push_byte(mut_r.to_u8())
-            rgba.push_byte(mut_g.to_u8())
-            rgba.push_byte(mut_b.to_u8())
-            rgba.push_byte(mut_a.to_u8())
+            if a < 250u32 { mut_has_alpha = true }
+            rgba.push_byte(r.to_u8())
+            rgba.push_byte(g.to_u8())
+            rgba.push_byte(b.to_u8())
+            rgba.push_byte(a.to_u8())
         }
         for k in 0..stride { prev.set(k, row.byte(k)) }
     }
@@ -217,6 +271,30 @@ priv fn polygon_area(pts: [Point]) -> f64 {
 
 priv fn clamp_t(t: f64) -> f64 {
     if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+}
+
+priv fn point_line_dist(p: Point, a: Point, b: Point) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if len2 <= 1e-18 { return Point.dist(p, a) }
+    std.f64.abs((p.x - a.x) * dy - (p.y - a.y) * dx) / std.f64.sqrt(len2)
+}
+
+/// True when the Catmull-Rom cubic lies on its chord, with controls inside the endpoints.
+priv fn flat_cubic(pm: Point, p0: Point, p1: Point, p2: Point) -> bool {
+    let c1 = Point { x: p0.x + (p1.x - pm.x) / 6.0, y: p0.y + (p1.y - pm.y) / 6.0 }
+    let c2 = Point { x: p1.x - (p2.x - p0.x) / 6.0, y: p1.y - (p2.y - p0.y) / 6.0 }
+    let tol = 1e-4f64
+    if point_line_dist(c1, p0, p1) > tol || point_line_dist(c2, p0, p1) > tol { return false }
+    let dx = p1.x - p0.x
+    let dy = p1.y - p0.y
+    let len2 = dx * dx + dy * dy
+    if len2 <= 1e-18 { return true }
+    let t1 = ((c1.x - p0.x) * dx + (c1.y - p0.y) * dy) / len2
+    let t2 = ((c2.x - p0.x) * dx + (c2.y - p0.y) * dy) / len2
+    let eps = 1e-6f64
+    t1 >= -eps && t1 <= 1.0 + eps && t2 >= -eps && t2 <= 1.0 + eps
 }
 
 /// Otsu threshold over a scalar 0..255 field, returned as t + 0.5 so integer samples
@@ -290,14 +368,95 @@ priv fn add_segment(mut e1: Vec<i32>, mut e2: Vec<i32>, mut seg_a: Vec<u32>, mut
     if e1[b] < 0i32 { e1[b] = id } else { e2[b] = id }
 }
 
-/// Trace an 8-bit or 16-bit non-interlaced PNG into smooth closed cut paths fitted into
-/// `fit_w` x `fit_h` millimetres. Uses Otsu thresholding over a luminance/alpha field and
-/// marching-squares subpixel contours, then simplified corner-preserving cubic outlines.
+pub const INK_MODE_AUTO: u8 = 0u8
+pub const INK_MODE_ALPHA: u8 = 1u8
+pub const INK_MODE_LUMINANCE: u8 = 2u8
+
+/// Options for PNG outline tracing. Every field has a default, so `TraceOptions {}` is
+/// valid; use `TraceOptions { threshold: 96, ..TraceOptions {} }` to override a subset.
+@derive(Copy)
+pub struct TraceOptions {
+    /// 0 selects automatic Otsu thresholding; 1..255 thresholds the ink field manually.
+    pub threshold: u8 = 0u8
+    /// Trace light or transparent regions instead of dark/opaque ink.
+    pub invert: bool = false
+    /// Longest side of the working grid in samples, clamped to 32..1200.
+    pub max_grid: u64 = 600u64
+    /// Minimum simplified contour area in grid samples squared.
+    pub min_area: f64 = 0.5f64
+    /// INK_MODE_AUTO (0), INK_MODE_ALPHA (1), or INK_MODE_LUMINANCE (2).
+    pub ink_mode: u8 = 0u8
+    /// Alpha values below this 0..255 cutoff count as transparent.
+    pub alpha_threshold: u8 = 0u8
+    /// Ramer-Douglas-Peucker simplification tolerance in grid samples.
+    pub simplify: f64 = 0.35f64
+    /// Uniform resampling spacing in grid samples before cubic fitting.
+    pub resample_step: f64 = 1.8f64
+}
+
+/// Default tracing options, equivalent to `TraceOptions {}`.
+pub fn TraceOptions.defaults() -> TraceOptions { TraceOptions {} }
+
+/// Trace a non-interlaced PNG into smooth closed cut paths fitted into `fit_w` x `fit_h`
+/// millimetres using default options.
 pub fn trace_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64) -> Vec<Shape> fails { RasterError } {
+    trace_png_options(data, fit_w, fit_h, next_id, TraceOptions {})?
+}
+
+/// Decode a non-interlaced PNG into a full-resolution ink field (0 = no ink, 255 = full
+/// ink): alpha when `ink_mode` is auto and the PNG has transparency (or ALPHA is forced),
+/// otherwise luminance darkness. Alpha values below `alpha_threshold` count as 0.
+pub fn raster_field_png(data: [u8], ink_mode: u8, alpha_threshold: u8) -> RasterField fails { RasterError } {
+    if ink_mode != INK_MODE_AUTO && ink_mode != INK_MODE_ALPHA && ink_mode != INK_MODE_LUMINANCE {
+        fail RasterError.Unsupported { message: "unknown trace ink_mode ${ink_mode}; use 0 (auto), 1 (alpha) or 2 (luminance)" }
+    }
     let img = decode_png(data)?
     let w = img.width
     let h = img.height
-    let max_dim = 600.0f64
+    let use_alpha = if ink_mode == INK_MODE_AUTO { img.has_alpha } else { ink_mode == INK_MODE_ALPHA }
+    let alpha_cutoff = alpha_threshold.to_u64()
+    let n = w * h
+    let ink: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n {
+        let p = i * 4u64
+        let r = img.rgba[p].to_u64()
+        let g = img.rgba[p + 1u64].to_u64()
+        let b = img.rgba[p + 2u64].to_u64()
+        let a = img.rgba[p + 3u64].to_u64()
+        let raw_ink = if use_alpha {
+            if a < alpha_cutoff { 0u64 } else { a }
+        } else {
+            255u64 - ((299u64 * r + 587u64 * g + 114u64 * b) / 1000u64)
+        }
+        ink.push(raw_ink.to_u8())
+    }
+    RasterField { width: w, height: h, ink }
+}
+
+/// Trace a non-interlaced PNG into smooth closed cut paths fitted into `fit_w` x `fit_h`
+/// millimetres using `opts`. Supports 1/2/4/8/16-bit grayscale and indexed images plus
+/// 8/16-bit RGB and alpha images.
+pub fn trace_png_options(data: [u8], fit_w: f64, fit_h: f64, next_id: u64, options: TraceOptions) -> Vec<Shape> fails { RasterError } {
+    let field = raster_field_png(data, options.ink_mode, options.alpha_threshold)?
+    let w = field.width
+    let h = field.height
+    let shapes = trace_field_options(field.ink.view_of(), w, h, fit_w, fit_h, next_id, options)?
+    shapes
+}
+
+/// Trace a full-resolution raw ink field (`width` x `height`, row-major 0..255) into smooth
+/// closed cut paths fitted into `fit_w` x `fit_h` millimetres. `opts.max_grid` downsamples by
+/// area averaging; `opts.invert` swaps ink and background before averaging.
+pub fn trace_field_options(data: [u8], width: u64, height: u64, fit_w: f64, fit_h: f64, next_id: u64, options: TraceOptions) -> Vec<Shape> fails { RasterError } {
+    if width == 0u64 || height == 0u64 || width > data.len() || height > data.len() / width {
+        fail RasterError.Malformed { message: "trace field dimensions do not match the data" }
+    }
+    let simplify_tol = std.num.clamp<f64>(options.simplify, 0.01f64, 8.0f64)
+    let resample_step = std.num.clamp<f64>(options.resample_step, 0.5f64, 16.0f64)
+    let min_area = std.f64.max(0.0f64, options.min_area)
+    let max_dim = std.num.clamp<u64>(options.max_grid, 32u64, 1200u64).to_f64()
+    let w = width
+    let h = height
     let long_side = std.f64.max(w.to_f64(), h.to_f64())
     let reduce = if long_side > max_dim { long_side / max_dim } else { 1.0 }
     let gw = std.num.max<u64>(1u64, std.f64.round(w.to_f64() / reduce).to_u64())
@@ -305,8 +464,7 @@ pub fn trace_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64) -> Vec<Shape>
     let src_w = w.to_f64() / gw.to_f64()
     let src_h = h.to_f64() / gh.to_f64()
     let field = std.bytes.Bytes.zeroed(gw * gh)
-    let max_field = 0u64
-    let mut_max_field = max_field
+    let mut_max_field = 0u64
     for gy in 0..gh {
         let sy0 = (gy.to_f64() * src_h).to_u64()
         let mut_sy1 = ((gy + 1u64).to_f64() * src_h).to_u64()
@@ -321,12 +479,8 @@ pub fn trace_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64) -> Vec<Shape>
             let count = 0u64
             for sy in sy0..mut_sy1 {
                 for sx in sx0..mut_sx1 {
-                    let p = (sy * w + sx) * 4u64
-                    let r = img.rgba[p].to_u64()
-                    let g = img.rgba[p + 1u64].to_u64()
-                    let b = img.rgba[p + 2u64].to_u64()
-                    let a = img.rgba[p + 3u64].to_u64()
-                    let ink = if img.has_alpha { a } else { 255u64 - ((299u64 * r + 587u64 * g + 114u64 * b) / 1000u64) }
+                    let raw_ink = data[sy * width + sx].to_u64()
+                    let ink = if options.invert { 255u64 - raw_ink } else { raw_ink }
                     sum += ink
                     count += 1u64
                 }
@@ -337,7 +491,11 @@ pub fn trace_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64) -> Vec<Shape>
         }
     }
     if mut_max_field == 0u64 { return [] }
-    let threshold = otsu_threshold(field.view_of())
+    let threshold = if options.threshold == 0u8 {
+        otsu_threshold(field.view_of())
+    } else {
+        options.threshold.to_f64()
+    }
 
     let wv = gw + 2u64
     let hv = gh + 2u64
@@ -457,10 +615,10 @@ pub fn trace_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64) -> Vec<Shape>
         let work: Vec<Point> = []
         for p in pts { work.push(p) }
         work.push(pts[0])
-        let simp = simplify_rdp(work, 0.35f64)
+        let simp = simplify_rdp(work, simplify_tol)
         if simp.len() > 1u64 { let _ = simp.pop() ?? Point { x: 0.0, y: 0.0 } }
-        if simp.len() >= 3u64 && polygon_area(simp) >= 0.5f64 {
-            paths.push(RawPath { pts: resample_closed(simp, 1.8f64) })
+        if simp.len() >= 3u64 && polygon_area(simp) >= min_area {
+            paths.push(RawPath { pts: resample_closed(simp, resample_step) })
         }
     }
     if paths.len() == 0u64 { return [] }
@@ -506,19 +664,53 @@ pub fn trace_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64) -> Vec<Shape>
             let cos = if denom > 1e-9 { (ax * bx + ay * by) / denom } else { 1.0 }
             if cos < 0.45 { corners.set(i, 1u8) }
         }
-        let segs: Vec<Segment> = []
+        let line_flags = std.bytes.Bytes.zeroed(n)
         for i in 0..n {
             let i1 = (i + 1u64) % n
             let p0 = mm_pts[i]
             let p1 = mm_pts[i1]
             if corners.byte(i) != 0u8 || corners.byte(i1) != 0u8 {
-                segs.push(Segment.Line { end: p1 })
+                line_flags.set(i, 1u8)
             } else {
+                let pm = mm_pts[(i + n - 1u64) % n]
+                let p2 = mm_pts[(i + 2u64) % n]
+                if flat_cubic(pm, p0, p1, p2) { line_flags.set(i, 1u8) }
+            }
+        }
+        let segs: Vec<Segment> = []
+        let i = 0u64
+        while i < n {
+            let i1 = (i + 1u64) % n
+            if line_flags.byte(i) != 0u8 {
+                let p0 = mm_pts[i]
+                let mut_end = mm_pts[i1]
+                let mut_last = i
+                while mut_last + 1u64 < n && line_flags.byte(mut_last + 1u64) != 0u8 {
+                    let next_seg = mut_last + 1u64
+                    let next_end = mm_pts[(next_seg + 1u64) % n]
+                    let dx = mut_end.x - p0.x
+                    let dy = mut_end.y - p0.y
+                    let len2 = dx * dx + dy * dy
+                    if len2 > 1e-18 {
+                        let cross = (next_end.x - p0.x) * dy - (next_end.y - p0.y) * dx
+                        let dist = std.f64.abs(cross) / std.f64.sqrt(len2)
+                        let dot = (next_end.x - mut_end.x) * dx + (next_end.y - mut_end.y) * dy
+                        if dist > 1e-4f64 || dot <= 0.0 { break }
+                    }
+                    mut_last = next_seg
+                    mut_end = next_end
+                }
+                segs.push(Segment.Line { end: mut_end })
+                i = mut_last + 1u64
+            } else {
+                let p0 = mm_pts[i]
+                let p1 = mm_pts[i1]
                 let pm = mm_pts[(i + n - 1u64) % n]
                 let p2 = mm_pts[(i + 2u64) % n]
                 let c1 = Point { x: p0.x + (p1.x - pm.x) / 6.0, y: p0.y + (p1.y - pm.y) / 6.0 }
                 let c2 = Point { x: p1.x - (p2.x - p0.x) / 6.0, y: p1.y - (p2.y - p0.y) / 6.0 }
                 segs.push(Segment.Cubic { c1, c2, end: p1 })
+                i += 1u64
             }
         }
         shapes.push(Shape { id, tool: TOOL_CUT, name: "PNG outline", visible: true, closed: true, start: mm_pts[0], segs: move segs })

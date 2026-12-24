@@ -1,0 +1,676 @@
+/// Centerline (skeleton) tracing for PNG-derived line-art masks.
+///
+/// Unlike `trace_png`, which outlines the boundary of ink, this module thins a binary ink mask
+/// to a 1-pixel skeleton and turns the skeleton graph into open/closed cut paths through the
+/// middle of each stroke. It is meant for line drawings, not filled artwork.
+///
+/// PNG decoding is shared with the outline importer via `raster_field_png`, so both modes
+/// accept the same 1/2/4/8/16-bit grayscale, indexed, RGB and alpha PNG inputs.
+namespace cutline
+
+/// Options for centerline tracing.
+///
+/// `threshold`: ink cutoff in 1..=255; pixels with ink >= threshold are traced.
+/// Set to 0 for an automatic Otsu-style threshold over the reduced mask.
+///
+/// `invert`: false (default) traces dark/opaque ink: alpha when the PNG has transparency,
+/// otherwise luminance darkness. true traces light/transparent areas instead.
+///
+/// `max_dim`: long-side cap for the working skeleton grid, in pixels (default 600).
+/// The source is box-max pooled down to this size before thinning.
+///
+/// `min_branch`: minimum branch/component length in working-grid pixels; shorter open
+/// strokes, dangling spurs and tiny closed specks are dropped (default 4, 0 disables pruning).
+@derive(Copy)
+pub struct CenterlineOptions {
+    pub threshold: u8 = 0u8
+    pub invert: bool = false
+    pub max_dim: u64 = 600u64
+    pub min_branch: u64 = 4u64
+}
+
+pub fn CenterlineOptions.defaults() -> CenterlineOptions {
+    CenterlineOptions { threshold: 0u8, invert: false, max_dim: 600u64, min_branch: 4u64 }
+}
+
+priv struct ClChain {
+    pub pts: Vec<Point>
+    pub closed: bool
+}
+
+priv fn cl_otsu(vals: [u8]) -> f64 {
+    let hist = [0u64; 256]
+    let mut_hist = hist
+    for v in vals { mut_hist[v.to_u64()] = mut_hist[v.to_u64()] + 1u64 }
+    let total = vals.len()
+    if total == 0u64 { return 127.5f64 }
+    let mut_sum_all = 0u64
+    for i in 0..256u64 { mut_sum_all += i * mut_hist[i] }
+    let mut_sum_b = 0u64
+    let mut_w_b = 0u64
+    let mut_max_var = -1.0f64
+    let mut_lo = 0u64
+    let mut_hi = 0u64
+    for t in 0..255u64 {
+        mut_w_b += mut_hist[t]
+        if mut_w_b == 0u64 { continue }
+        mut_sum_b += t * mut_hist[t]
+        let w_f = total - mut_w_b
+        if w_f == 0u64 { continue }
+        let m_b = mut_sum_b.to_f64() / mut_w_b.to_f64()
+        let m_f = (mut_sum_all - mut_sum_b).to_f64() / w_f.to_f64()
+        let d = m_b - m_f
+        let var = mut_w_b.to_f64() * w_f.to_f64() * d * d
+        if var > mut_max_var + 1e-9 {
+            mut_max_var = var
+            mut_lo = t
+            mut_hi = t
+        } else if std.f64.abs(var - mut_max_var) <= 1e-9 {
+            mut_hi = t
+        }
+    }
+    (mut_lo + mut_hi).to_f64() * 0.5 + 0.5
+}
+
+priv fn cl_bit(d: u64) -> u8 {
+    (1u32 << d.to_u32()).to_u8()
+}
+
+priv fn cl_opp(d: u64) -> u64 {
+    if d < 4u64 { d + 4u64 } else { d - 4u64 }
+}
+
+priv fn cl_first_dir(m: u8) -> u64 {
+    if (m & 1u8) != 0u8 { 0u64 }
+    else if (m & 2u8) != 0u8 { 1u64 }
+    else if (m & 4u8) != 0u8 { 2u64 }
+    else if (m & 8u8) != 0u8 { 3u64 }
+    else if (m & 16u8) != 0u8 { 4u64 }
+    else if (m & 32u8) != 0u8 { 5u64 }
+    else if (m & 64u8) != 0u8 { 6u64 }
+    else { 7u64 }
+}
+
+/// Direction order: 0=E, 1=SE, 2=S, 3=SW, 4=W, 5=NW, 6=N, 7=NE.
+priv fn cl_step(idx: u64, wp: u64, d: u64) -> u64 {
+    if d == 0u64 { idx + 1u64 }
+    else if d == 1u64 { idx + wp + 1u64 }
+    else if d == 2u64 { idx + wp }
+    else if d == 3u64 { idx + wp - 1u64 }
+    else if d == 4u64 { idx - 1u64 }
+    else if d == 5u64 { idx - wp - 1u64 }
+    else if d == 6u64 { idx - wp }
+    else { idx - wp + 1u64 }
+}
+
+priv fn cl_bit_count(m: u8) -> u64 {
+    let c = 0u64
+    let mut_v = m.to_u32()
+    for _ in 0..8u64 {
+        c += (mut_v & 1u32).to_u64()
+        mut_v = mut_v >> 1u32
+    }
+    c
+}
+
+/// 8-neighbour adjacency using the no-corner-cutting rule: a diagonal link is only
+/// present when neither of the two orthogonal bridge pixels is skeleton. This removes
+/// staircase triangles so simple diagonal chains have degree 2 instead of fake junctions.
+priv fn cl_adj_mask(skel: [u8], idx: u64, wp: u64) -> u8 {
+    let m = 0u32
+    if skel[idx + 1u64] != 0u8 { m |= 1u32 }
+    if skel[idx + wp] != 0u8 { m |= 4u32 }
+    if skel[idx - 1u64] != 0u8 { m |= 16u32 }
+    if skel[idx - wp] != 0u8 { m |= 64u32 }
+    if skel[idx + wp + 1u64] != 0u8 && skel[idx + 1u64] == 0u8 && skel[idx + wp] == 0u8 { m |= 2u32 }
+    if skel[idx + wp - 1u64] != 0u8 && skel[idx - 1u64] == 0u8 && skel[idx + wp] == 0u8 { m |= 8u32 }
+    if skel[idx - wp - 1u64] != 0u8 && skel[idx - 1u64] == 0u8 && skel[idx - wp] == 0u8 { m |= 32u32 }
+    if skel[idx - wp + 1u64] != 0u8 && skel[idx + 1u64] == 0u8 && skel[idx - wp] == 0u8 { m |= 128u32 }
+    m.to_u8()
+}
+
+priv fn cl_zs_pass(mut skel: Vec<u8>, wp: u64, hp: u64, phase: u64) -> u64 {
+    let remove: Vec<u64> = []
+    for y in 1..hp - 1u64 {
+        let row = y * wp
+        for x in 1..wp - 1u64 {
+            let idx = row + x
+            if skel[idx] == 0u8 { continue }
+            let n = skel[idx - wp]
+            let ne = skel[idx - wp + 1u64]
+            let e = skel[idx + 1u64]
+            let se = skel[idx + wp + 1u64]
+            let s = skel[idx + wp]
+            let sw = skel[idx + wp - 1u64]
+            let w = skel[idx - 1u64]
+            let nw = skel[idx - wp - 1u64]
+            let b = n.to_u64() + ne.to_u64() + e.to_u64() + se.to_u64() + s.to_u64() + sw.to_u64() + w.to_u64() + nw.to_u64()
+            if b < 2u64 || b > 6u64 { continue }
+            let mut_a = 0u64
+            if n == 0u8 && ne != 0u8 { mut_a += 1u64 }
+            if ne == 0u8 && e != 0u8 { mut_a += 1u64 }
+            if e == 0u8 && se != 0u8 { mut_a += 1u64 }
+            if se == 0u8 && s != 0u8 { mut_a += 1u64 }
+            if s == 0u8 && sw != 0u8 { mut_a += 1u64 }
+            if sw == 0u8 && w != 0u8 { mut_a += 1u64 }
+            if w == 0u8 && nw != 0u8 { mut_a += 1u64 }
+            if nw == 0u8 && n != 0u8 { mut_a += 1u64 }
+            if mut_a != 1u64 { continue }
+            if phase == 1u64 {
+                if (n.to_u32() * e.to_u32() * s.to_u32()) != 0u32 { continue }
+                if (e.to_u32() * s.to_u32() * w.to_u32()) != 0u32 { continue }
+            } else {
+                if (n.to_u32() * e.to_u32() * w.to_u32()) != 0u32 { continue }
+                if (n.to_u32() * s.to_u32() * w.to_u32()) != 0u32 { continue }
+            }
+            remove.push(idx)
+        }
+    }
+    let count = remove.len()
+    for idx in remove { skel[idx] = 0u8 }
+    count
+}
+
+/// Remove short open branches and tiny isolated open components before graph extraction.
+/// Each round finds 8-degree-1 endpoints, walks along degree-2 pixels, and removes the
+/// chain when it reaches a junction or another endpoint in fewer than `min_branch` edges.
+priv fn cl_prune_spurs(mut skel: Vec<u8>, wp: u64, hp: u64, min_branch: u64) {
+    if min_branch <= 1u64 { return }
+    let total = wp * hp
+    let mark: Vec<u8> = Vec.with_capacity<u8>(total)
+    for _ in 0..total { mark.push(0u8) }
+    let mut_any = true
+    let mut_round = 0u64
+    while mut_any && mut_round < 64u64 {
+        mut_any = false
+        for i in 0..total { mark[i] = 0u8 }
+        for y in 1..hp - 1u64 {
+            let row = y * wp
+            for x in 1..wp - 1u64 {
+                let idx = row + x
+                if skel[idx] == 0u8 { continue }
+                if mark[idx] != 0u8 { continue }
+                let m = cl_adj_mask(skel.view_of(), idx, wp)
+                if cl_bit_count(m) != 1u64 { continue }
+                let d0 = cl_first_dir(m)
+                let mut_cur = cl_step(idx, wp, d0)
+                let mut_in = d0
+                let mut_steps = 1u64
+                let mut_end = 0u64
+                let mut_other = 0u64
+                let chain_px: Vec<u64> = []
+                while mut_steps < min_branch && mut_steps < total {
+                    let cm = cl_adj_mask(skel.view_of(), mut_cur, wp)
+                    let cd = cl_bit_count(cm)
+                    if cd != 2u64 {
+                        if cd >= 3u64 { mut_end = 1u64; mut_other = mut_cur }
+                        else if cd == 1u64 { mut_end = 2u64; mut_other = mut_cur }
+                        break
+                    }
+                    chain_px.push(mut_cur)
+                    let back_bit = cl_bit(cl_opp(mut_in)).to_u32()
+                    let rest = cm.to_u32() & (255u32 ^ back_bit)
+                    if rest == 0u32 { break }
+                    let out_dir = cl_first_dir(rest.to_u8())
+                    mut_cur = cl_step(mut_cur, wp, out_dir)
+                    mut_in = out_dir
+                    mut_steps += 1u64
+                }
+                if mut_end == 1u64 || mut_end == 2u64 {
+                    mark[idx] = 1u8
+                    for p in chain_px { mark[p] = 1u8 }
+                    if mut_end == 2u64 { mark[mut_other] = 1u8 }
+                }
+            }
+        }
+        for i in 0..total {
+            if mark[i] != 0u8 && skel[i] != 0u8 {
+                skel[i] = 0u8
+                mut_any = true
+            }
+        }
+        mut_round += 1u64
+    }
+}
+
+priv fn cl_pixel_point(idx: u64, wp: u64) -> Point {
+    let px = idx % wp
+    let py = idx / wp
+    Point { x: (px - 1u64).to_f64() + 0.5f64, y: (py - 1u64).to_f64() + 0.5f64 }
+}
+
+priv fn cl_extract_chains(skel: [u8], adj: [u8], wp: u64, hp: u64) -> Vec<ClChain> {
+    let total = wp * hp
+    let node_flag: Vec<u8> = Vec.with_capacity<u8>(total)
+    let node_of: Vec<u32> = Vec.with_capacity<u32>(total)
+    for _ in 0..total { node_flag.push(0u8); node_of.push(0u32) }
+    for y in 1..hp - 1u64 {
+        let row = y * wp
+        for x in 1..wp - 1u64 {
+            let idx = row + x
+            if skel[idx] == 0u8 { continue }
+            let deg = cl_bit_count(adj[idx])
+            if deg != 0u64 && deg != 2u64 { node_flag[idx] = 1u8 }
+        }
+    }
+    // Cluster adjacent node pixels so a junction has one shared anchor point.
+    let centroids: Vec<Point> = []
+    centroids.push(Point { x: 0.0, y: 0.0 })
+    for y in 1..hp - 1u64 {
+        let row = y * wp
+        for x in 1..wp - 1u64 {
+            let idx = row + x
+            if node_flag[idx] == 0u8 || node_of[idx] != 0u32 { continue }
+            let cid = centroids.len().to_u32()
+            let stack: Vec<u64> = []
+            stack.push(idx)
+            node_of[idx] = cid
+            let mut_sx = 0.0f64
+            let mut_sy = 0.0f64
+            let mut_count = 0u64
+            while stack.len() > 0u64 {
+                let p = stack.pop() ?? 0u64
+                let pp = cl_pixel_point(p, wp)
+                mut_sx += pp.x
+                mut_sy += pp.y
+                mut_count += 1u64
+                let m = adj[p].to_u32()
+                for d in 0..8u64 {
+                    if (m & (1u32 << d.to_u32())) != 0u32 {
+                        let nidx = cl_step(p, wp, d)
+                        if node_flag[nidx] != 0u8 && node_of[nidx] == 0u32 {
+                            node_of[nidx] = cid
+                            stack.push(nidx)
+                        }
+                    }
+                }
+            }
+            centroids.push(Point { x: mut_sx / mut_count.to_f64(), y: mut_sy / mut_count.to_f64() })
+        }
+    }
+
+    let used: Vec<u8> = Vec.with_capacity<u8>(total)
+    for _ in 0..total { used.push(0u8) }
+    let chains: Vec<ClChain> = []
+
+    // 1) Walk every edge out of a node cluster to another node cluster (or back to itself).
+    for y in 1..hp - 1u64 {
+        let row = y * wp
+        for x in 1..wp - 1u64 {
+            let idx = row + x
+            if node_flag[idx] == 0u8 { continue }
+            for d in 0..8u64 {
+                let bit = cl_bit(d)
+                if (adj[idx] & bit) == 0u8 { continue }
+                if (used[idx] & bit) != 0u8 { continue }
+                let nidx = cl_step(idx, wp, d)
+                used[idx] = used[idx] | bit
+                let nbit = cl_bit(cl_opp(d))
+                used[nidx] = used[nidx] | nbit
+                let cid_a = node_of[idx]
+                if node_flag[nidx] != 0u8 {
+                    let cid_b = node_of[nidx]
+                    if cid_b != cid_a {
+                        let pts: Vec<Point> = []
+                        pts.push(centroids[cid_a.to_u64()])
+                        pts.push(centroids[cid_b.to_u64()])
+                        chains.push(ClChain { pts: move pts, closed: false })
+                    }
+                    continue
+                }
+                let pts: Vec<Point> = []
+                pts.push(centroids[cid_a.to_u64()])
+                let mut_cur = nidx
+                let mut_in = d
+                let mut_steps = 1u64
+                let mut_done = false
+                let mut_closed = false
+                while !mut_done && mut_steps < total {
+                    pts.push(cl_pixel_point(mut_cur, wp))
+                    let dm = adj[mut_cur].to_u32()
+                    let back_bit = cl_bit(cl_opp(mut_in)).to_u32()
+                    let rest = dm & (255u32 ^ back_bit)
+                    if rest == 0u32 { mut_done = true; break }
+                    let out_dir = cl_first_dir(rest.to_u8())
+                    let nxt = cl_step(mut_cur, wp, out_dir)
+                    let obit = cl_bit(out_dir)
+                    used[mut_cur] = used[mut_cur] | obit
+                    used[nxt] = used[nxt] | cl_bit(cl_opp(out_dir))
+                    mut_cur = nxt
+                    mut_in = out_dir
+                    mut_steps += 1u64
+                    if node_flag[mut_cur] != 0u8 {
+                        let cid_b = node_of[mut_cur]
+                        if cid_b == cid_a { mut_closed = true }
+                        else { pts.push(centroids[cid_b.to_u64()]) }
+                        mut_done = true
+                    }
+                }
+                if pts.len() >= 2u64 {
+                    chains.push(ClChain { pts: move pts, closed: mut_closed })
+                }
+            }
+        }
+    }
+
+    // 2) Node-free closed loops (degree-2 cycles).
+    for y in 1..hp - 1u64 {
+        let row = y * wp
+        for x in 1..wp - 1u64 {
+            let idx = row + x
+            if skel[idx] == 0u8 || node_flag[idx] != 0u8 { continue }
+            let un = adj[idx].to_u32() & (255u32 ^ used[idx].to_u32())
+            if un == 0u32 { continue }
+            let d0 = cl_first_dir(un.to_u8())
+            let pts: Vec<Point> = []
+            pts.push(cl_pixel_point(idx, wp))
+            let nidx = cl_step(idx, wp, d0)
+            used[idx] = used[idx] | cl_bit(d0)
+            used[nidx] = used[nidx] | cl_bit(cl_opp(d0))
+            let mut_cur = nidx
+            let mut_in = d0
+            let mut_steps = 1u64
+            let mut_closed = false
+            while mut_steps < total {
+                if mut_cur == idx { mut_closed = true; break }
+                if node_flag[mut_cur] != 0u8 || skel[mut_cur] == 0u8 { break }
+                pts.push(cl_pixel_point(mut_cur, wp))
+                let dm = adj[mut_cur].to_u32()
+                let back_bit = cl_bit(cl_opp(mut_in)).to_u32()
+                let rest = dm & (255u32 ^ back_bit)
+                if rest == 0u32 { break }
+                let out_dir = cl_first_dir(rest.to_u8())
+                let nxt = cl_step(mut_cur, wp, out_dir)
+                used[mut_cur] = used[mut_cur] | cl_bit(out_dir)
+                used[nxt] = used[nxt] | cl_bit(cl_opp(out_dir))
+                mut_cur = nxt
+                mut_in = out_dir
+                mut_steps += 1u64
+            }
+            if mut_closed && pts.len() >= 3u64 {
+                chains.push(ClChain { pts: move pts, closed: true })
+            }
+        }
+    }
+    chains
+}
+
+priv fn cl_chain_length(pts: [Point], closed: bool) -> f64 {
+    let n = pts.len()
+    if n < 2u64 { return 0.0f64 }
+    let mut_len = 0.0f64
+    for i in 1..n { mut_len += Point.dist(pts[i - 1u64], pts[i]) }
+    if closed { mut_len += Point.dist(pts[n - 1u64], pts[0]) }
+    mut_len
+}
+
+/// Cubic segment whose controls follow the local tangent but are scaled to the chord length,
+/// so uneven segment spacing cannot fling control points far away from the polyline.
+/// Controls are clamped to the fitted bounding box, keeping the curve inside the fit box.
+priv fn cl_smooth_cubic(p0: Point, p1: Point, pm: Point, p2: Point, max_x: f64, max_y: f64) -> Segment {
+    let chord = Point.dist(p0, p1)
+    if chord <= 1e-6f64 { return Segment.Line { end: p1 } }
+    let k = chord / 3.0f64
+    let mut_t0x = p1.x - pm.x
+    let mut_t0y = p1.y - pm.y
+    let mut_l0 = std.f64.sqrt(mut_t0x * mut_t0x + mut_t0y * mut_t0y)
+    if mut_l0 < 1e-9f64 {
+        mut_t0x = p1.x - p0.x
+        mut_t0y = p1.y - p0.y
+        mut_l0 = chord
+    }
+    let u0x = mut_t0x / mut_l0
+    let u0y = mut_t0y / mut_l0
+    let mut_t1x = p2.x - p0.x
+    let mut_t1y = p2.y - p0.y
+    let mut_l1 = std.f64.sqrt(mut_t1x * mut_t1x + mut_t1y * mut_t1y)
+    if mut_l1 < 1e-9f64 {
+        mut_t1x = p1.x - p0.x
+        mut_t1y = p1.y - p0.y
+        mut_l1 = chord
+    }
+    let u1x = mut_t1x / mut_l1
+    let u1y = mut_t1y / mut_l1
+    let c1x = std.num.clamp(p0.x + u0x * k, 0.0f64, max_x)
+    let c1y = std.num.clamp(p0.y + u0y * k, 0.0f64, max_y)
+    let c2x = std.num.clamp(p1.x - u1x * k, 0.0f64, max_x)
+    let c2y = std.num.clamp(p1.y - u1y * k, 0.0f64, max_y)
+    Segment.Cubic { c1: Point { x: c1x, y: c1y }, c2: Point { x: c2x, y: c2y }, end: p1 }
+}
+
+priv fn cl_simplify_chain(pts: [Point], closed: bool, eps: f64) -> Vec<Point> {
+    let n = pts.len()
+    let out: Vec<Point> = []
+    if n == 0u64 { return out }
+    if closed {
+        if n < 3u64 { return out }
+        let work: Vec<Point> = Vec.with_capacity<Point>(n + 1u64)
+        for p in pts { work.push(p) }
+        work.push(pts[0])
+        let simp = simplify_rdp(work.view_of(), eps)
+        if simp.len() <= 1u64 { return out }
+        for i in 0..simp.len() - 1u64 { out.push(simp[i]) }
+        out
+    } else {
+        let simp = simplify_rdp(pts, eps)
+        for p in simp { out.push(p) }
+        out
+    }
+}
+
+// ---- public entry points ----
+
+/// Trace a PNG into centerline cut paths fitted into `fit_w` x `fit_h` millimetres.
+///
+/// Each output shape is a single open or closed path through the middle of a stroke, named
+/// "PNG line" and numbered sequentially from `next_id`.
+pub fn centerline_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64, options: CenterlineOptions) -> Vec<Shape> fails { RasterError } {
+    let field = raster_field_png(data, INK_MODE_AUTO, 0u8)?
+    let out = centerline_field(field.ink.view_of(), field.width, field.height, fit_w, fit_h, next_id, options)?
+    out
+}
+
+/// Trace a raw ink field (0 = background, 255 = full ink, row-major `width` x `height`)
+/// into centerline cut paths. Useful for tests and non-PNG masks; `invert` and `threshold`
+/// are applied exactly as in `centerline_png`.
+pub fn centerline_field(field: [u8], width: u64, height: u64, fit_w: f64, fit_h: f64, next_id: u64, options: CenterlineOptions) -> Vec<Shape> fails { RasterError } {
+    let shapes: Vec<Shape> = []
+    if width == 0u64 || height == 0u64 || width > field.len() || height > field.len() / width {
+        fail RasterError.Malformed { message: "centerline mask dimensions do not match the data" }
+    }
+    let mut_cap = options.max_dim
+    if mut_cap == 0u64 { mut_cap = 600u64 }
+    if mut_cap < 8u64 { mut_cap = 8u64 }
+    if mut_cap > 4096u64 { mut_cap = 4096u64 }
+    let long_side = std.f64.max(width.to_f64(), height.to_f64())
+    let reduce = if long_side > mut_cap.to_f64() { long_side / mut_cap.to_f64() } else { 1.0f64 }
+    let gw = std.num.max<u64>(1u64, std.f64.round(width.to_f64() / reduce).to_u64())
+    let gh = std.num.max<u64>(1u64, std.f64.round(height.to_f64() / reduce).to_u64())
+    let invert = options.invert
+    let grid: Vec<u8> = Vec.with_capacity<u8>(gw * gh)
+    let mut_max_ink = 0u64
+    for gy in 0..gh {
+        let y0 = gy * height / gh
+        let mut_y1 = (gy + 1u64) * height / gh
+        if mut_y1 <= y0 { mut_y1 = y0 + 1u64 }
+        if mut_y1 > height { mut_y1 = height }
+        for gx in 0..gw {
+            let x0 = gx * width / gw
+            let mut_x1 = (gx + 1u64) * width / gw
+            if mut_x1 <= x0 { mut_x1 = x0 + 1u64 }
+            if mut_x1 > width { mut_x1 = width }
+            let mut_best = 0u64
+            for sy in y0..mut_y1 {
+                let row = sy * width
+                for sx in x0..mut_x1 {
+                    let raw = field[row + sx].to_u64()
+                    let v = if invert { 255u64 - raw } else { raw }
+                    if v > mut_best { mut_best = v }
+                }
+            }
+            if mut_best > mut_max_ink { mut_max_ink = mut_best }
+            grid.push(mut_best.to_u8())
+        }
+    }
+    if mut_max_ink == 0u64 { return shapes }
+    let cutoff = if options.threshold == 0u8 { cl_otsu(grid.view_of()) } else { options.threshold.to_f64() }
+
+    let wp = gw + 2u64
+    let hp = gh + 2u64
+    let total = wp * hp
+    let skel: Vec<u8> = Vec.with_capacity<u8>(total)
+    for _ in 0..total { skel.push(0u8) }
+    let mut_ink_count = 0u64
+    for gy in 0..gh {
+        for gx in 0..gw {
+            if grid[gy * gw + gx].to_f64() >= cutoff {
+                skel[(gy + 1u64) * wp + (gx + 1u64)] = 1u8
+                mut_ink_count += 1u64
+            }
+        }
+    }
+    if mut_ink_count == 0u64 { return shapes }
+
+    // Zhang-Suen thinning to a 1-pixel skeleton.
+    let mut_changed = true
+    let mut_passes = 0u64
+    while mut_changed && mut_passes < 1024u64 {
+        let r1 = cl_zs_pass(mut skel, wp, hp, 1u64)
+        let r2 = cl_zs_pass(mut skel, wp, hp, 2u64)
+        mut_changed = r1 + r2 > 0u64
+        mut_passes += 1u64
+    }
+    cl_prune_spurs(mut skel, wp, hp, options.min_branch)
+
+    let adj: Vec<u8> = Vec.with_capacity<u8>(total)
+    for _ in 0..total { adj.push(0u8) }
+    let mut_skel_count = 0u64
+    for y in 1..hp - 1u64 {
+        let row = y * wp
+        for x in 1..wp - 1u64 {
+            let idx = row + x
+            if skel[idx] != 0u8 {
+                adj[idx] = cl_adj_mask(skel.view_of(), idx, wp)
+                mut_skel_count += 1u64
+            }
+        }
+    }
+    if mut_skel_count == 0u64 { return shapes }
+
+    let chains = cl_extract_chains(skel.view_of(), adj.view_of(), wp, hp)
+    let kept: Vec<ClChain> = []
+    for ch in move chains {
+        if ch.closed {
+            if ch.pts.len() < 3u64 { continue }
+            let len = cl_chain_length(ch.pts.view_of(), true)
+            if options.min_branch > 0u64 && len < options.min_branch.to_f64() { continue }
+        } else {
+            if ch.pts.len() < 2u64 { continue }
+            let len = cl_chain_length(ch.pts.view_of(), false)
+            if len < 1e-6 { continue }
+            if options.min_branch > 0u64 && len < options.min_branch.to_f64() { continue }
+        }
+        kept.push(move ch)
+    }
+    if kept.len() == 0u64 { return shapes }
+
+    let mut_min_x = 1e18f64
+    let mut_min_y = 1e18f64
+    let mut_max_x = -1e18f64
+    let mut_max_y = -1e18f64
+    for ch in kept {
+        for p in ch.pts {
+            if p.x < mut_min_x { mut_min_x = p.x }
+            if p.y < mut_min_y { mut_min_y = p.y }
+            if p.x > mut_max_x { mut_max_x = p.x }
+            if p.y > mut_max_y { mut_max_y = p.y }
+        }
+    }
+    let box_w = std.f64.max(1.0f64, fit_w)
+    let box_h = std.f64.max(1.0f64, fit_h)
+    let raw_span_x = mut_max_x - mut_min_x
+    let raw_span_y = mut_max_y - mut_min_y
+    let span_x = std.f64.max(0.001f64, raw_span_x)
+    let span_y = std.f64.max(0.001f64, raw_span_y)
+    let mm_scale = std.f64.min(box_w / span_x, box_h / span_y)
+    let used_w = raw_span_x * mm_scale
+    let used_h = raw_span_y * mm_scale
+
+    let mut_id = next_id
+    // 1.25 grid pixels removes the 1-pixel staircase of a thinned skeleton while still
+    // keeping real corners and small letter features intact.
+    let simplify_eps = 1.25f64
+    for ch in kept {
+        let simp = cl_simplify_chain(ch.pts.view_of(), ch.closed, simplify_eps)
+        let n = simp.len()
+        if ch.closed && n < 3u64 { continue }
+        if !ch.closed && n < 2u64 { continue }
+        let mm_pts: Vec<Point> = Vec.with_capacity<Point>(n)
+        for p in simp {
+            mm_pts.push(Point { x: (p.x - mut_min_x) * mm_scale, y: (p.y - mut_min_y) * mm_scale })
+        }
+        let corners: Vec<u8> = Vec.with_capacity<u8>(n)
+        for _ in 0..n { corners.push(0u8) }
+        if ch.closed {
+            for i in 0..n {
+                let prev = mm_pts[(i + n - 1u64) % n]
+                let cur = mm_pts[i]
+                let next = mm_pts[(i + 1u64) % n]
+                let ax = cur.x - prev.x
+                let ay = cur.y - prev.y
+                let bx = next.x - cur.x
+                let by = next.y - cur.y
+                let denom = std.f64.sqrt((ax * ax + ay * ay) * (bx * bx + by * by))
+                let cos = if denom > 1e-9f64 { (ax * bx + ay * by) / denom } else { 1.0f64 }
+                if cos < 0.45f64 { corners[i] = 1u8 }
+            }
+        } else {
+            for i in 1..n - 1u64 {
+                let prev = mm_pts[i - 1u64]
+                let cur = mm_pts[i]
+                let next = mm_pts[i + 1u64]
+                let ax = cur.x - prev.x
+                let ay = cur.y - prev.y
+                let bx = next.x - cur.x
+                let by = next.y - cur.y
+                let denom = std.f64.sqrt((ax * ax + ay * ay) * (bx * bx + by * by))
+                let cos = if denom > 1e-9f64 { (ax * bx + ay * by) / denom } else { 1.0f64 }
+                if cos < 0.45f64 { corners[i] = 1u8 }
+            }
+        }
+        let segs: Vec<Segment> = []
+        if ch.closed {
+            for i in 0..n {
+                let i1 = (i + 1u64) % n
+                let p0 = mm_pts[i]
+                let p1 = mm_pts[i1]
+                if corners[i] != 0u8 || corners[i1] != 0u8 {
+                    segs.push(Segment.Line { end: p1 })
+                } else {
+                    let pm = mm_pts[(i + n - 1u64) % n]
+                    let p2 = mm_pts[(i + 2u64) % n]
+                    segs.push(cl_smooth_cubic(p0, p1, pm, p2, used_w, used_h))
+                }
+            }
+        } else if n == 2u64 {
+            segs.push(Segment.Line { end: mm_pts[1] })
+        } else {
+            for i in 0..n - 1u64 {
+                let i1 = i + 1u64
+                let p0 = mm_pts[i]
+                let p1 = mm_pts[i1]
+                if corners[i] != 0u8 || corners[i1] != 0u8 {
+                    segs.push(Segment.Line { end: p1 })
+                } else {
+                    let pm = if i > 0u64 { mm_pts[i - 1u64] } else { p0 }
+                    let p2 = if i + 2u64 < n { mm_pts[i + 2u64] } else { p1 }
+                    segs.push(cl_smooth_cubic(p0, p1, pm, p2, used_w, used_h))
+                }
+            }
+        }
+        if segs.len() == 0u64 { continue }
+        shapes.push(Shape { id: mut_id, tool: TOOL_CUT, name: "PNG line", visible: true, closed: ch.closed, start: mm_pts[0], segs: move segs })
+        mut_id += 1u64
+    }
+    shapes
+}

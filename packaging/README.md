@@ -11,14 +11,16 @@ a normal build needs no ImageMagick, Python or icon tooling. ImageMagick 7
 | `icon/source.png` | 1024×1024 RGBA master app icon (rendered from `icon/source.svg`) |
 | `icon/source.svg` | Editable vector master of the app icon |
 | `icon/build-icons.sh` | Regenerates `macos/Cutline.icns` and `windows/cutline.ico` from `source.png` |
-| `macos/Info.plist` | macOS bundle metadata (Cutline 0.4.1, `com.cutline.app`, macOS 15+) |
+| `macos/Info.plist` | macOS bundle metadata (Cutline 0.5.0, `com.cutline.app`, macOS 15+) |
 | `macos/Cutline.icns` | Ready-to-use macOS icon (iconset + `iconutil`) |
 | `macos/build-app.sh` | Builds `dist/Cutline.app` and `dist/cutline-macos-arm64.zip` |
 | `windows/cutline.ico` | Multi-resolution Windows icon |
 | `windows/cutline.rc` | Reference Windows resource script: icon plus version info |
 | `windows/make-resource.ps1` | Locates `llvm-rc` and compiles `cutline.rc` to `cutline.res` |
 | `windows/stamp-exe.ps1` | Embeds the icon/version via rcedit and sets the Windows GUI subsystem on `Cutline.exe` |
+| `windows/stage-package.ps1` | Rebuilds `dist\Cutline` with the exe, README, LICENSE, docs and driver files, then zips it |
 | `windows/sign-driver.ps1` | Runs Inf2Cat/SignTool to create the signed WinUSB driver package in `dist\driver` |
+| `verify_windows_zip.py` | CI check for the Windows zip layout, PE subsystem/resources, version consistency, local doc links and absence of log4cplus |
 
 ## Regenerating the icons
 
@@ -48,7 +50,7 @@ Measured on the checked-in assets:
 `Info.plist` keys: `CFBundleName`/`CFBundleDisplayName` `Cutline`,
 `CFBundleIdentifier` `com.cutline.app`, `CFBundleExecutable` `Cutline`,
 `CFBundleIconFile` `Cutline`, `CFBundlePackageType` `APPL`,
-`CFBundleShortVersionString`/`CFBundleVersion` `0.4.1`,
+`CFBundleShortVersionString`/`CFBundleVersion` `0.5.0`,
 `LSMinimumSystemVersion` `15.0`, `NSHighResolutionCapable` `true`,
 `CFBundleInfoDictionaryVersion` `6.0`, `NSHumanReadableCopyright`.
 
@@ -100,7 +102,7 @@ Any release job that attaches assets should upload
 
 `cutline.ico` contains nine frames: 16, 20, 24, 32, 40, 48, 64, 128 and 256 px.
 `cutline.rc` binds it as `IDI_ICON1 ICON "cutline.ico"` and adds a `VERSIONINFO`
-block (Cutline 0.4.1, product name, original filename `Cutline.exe`).
+block (Cutline 0.5.0, product name, original filename `Cutline.exe`).
 `packaging/windows/cutline.res` is a build artifact and is gitignored.
 
 Compile the resource with LLVM's resource compiler:
@@ -130,11 +132,16 @@ icon. `packaging/windows/stamp-exe.ps1` post-processes the built `dist\cutline.e
 2. Flips the PE optional-header `Subsystem` field to `IMAGE_SUBSYSTEM_WINDOWS_GUI` (2)
    so double-clicking `Cutline.exe` opens the app directly with no console window.
 
-CI copies the stamped executable into a `Cutline\` folder with `README.md`, `LICENSE`, and
-`drivers\windows\` (INF, signed CAT, certificate, installer, driver README), then zips
-that folder. macOS uses `Cutline.app` with its `.icns`. `cutline.rc` and
-`make-resource.ps1` remain available for manual `llvm-rc` experiments but are not needed
-by the release workflow.
+`packaging\windows\stage-package.ps1` then rebuilds `dist\Cutline` from scratch with
+`Cutline.exe`, `README.md`, `LICENSE`, `docs\` and `drivers\windows\` (INF, signed CAT,
+certificate, installer, driver README), and writes `dist\cutline-windows-x86_64.zip`.
+Bundling `docs\` keeps the relative links inside the extracted README and
+`docs\WINDOWS_TROUBLESHOOTING.md` working offline. `verify_windows_zip.py` checks the
+archive layout, every local Markdown link, the GUI subsystem, icon/version/manifest
+resources, matching versions across `package.blood`/`Info.plist`/`cutline.rc`, and that
+`Cutline.exe` contains no log4cplus strings. macOS uses `Cutline.app` with its `.icns`.
+`cutline.rc` and `make-resource.ps1` remain available for manual `llvm-rc` experiments
+but are not needed by the release workflow.
 
 ### CI steps (`build.yml`, Windows job)
 
@@ -147,13 +154,13 @@ by the release workflow.
         run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\sign-driver.ps1 -VerifyInstall
       - name: Stage Windows package
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist\Cutline\drivers\windows | Out-Null
-          Copy-Item dist\cutline.exe dist\Cutline\Cutline.exe
-          Copy-Item README.md dist\Cutline\README.md
-          Copy-Item LICENSE dist\Cutline\LICENSE
-          Copy-Item dist\driver\* dist\Cutline\drivers\windows\
-          Compress-Archive -Path dist\Cutline -DestinationPath dist\cutline-windows-x86_64.zip -Force
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File packaging\windows\stage-package.ps1 -Exe dist\cutline.exe
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Verify Windows package
+        shell: pwsh
+        run: python packaging\verify_windows_zip.py dist\cutline-windows-x86_64.zip
 ```
 
 ## Validation performed on macOS
@@ -169,6 +176,7 @@ by the release workflow.
 | `codesign --verify --deep --strict dist/Cutline.app` | valid on disk; satisfies its Designated Requirement (adhoc, `com.cutline.app`) |
 | `unzip dist/cutline-macos-arm64.zip` then `codesign --verify` | passes; `Contents/MacOS/Cutline` keeps mode `755` |
 
-Windows resource stamping, icon embedding, GUI subsystem, and the zip layout are verified
-by the Windows CI job. `cutline.rc` compilation still needs `llvm-rc` on Windows and is
-not part of the release path.
+Windows resource stamping, icon embedding, GUI subsystem, version metadata, local doc
+links, and the zip layout are verified by the Windows CI job through
+`packaging\verify_windows_zip.py`. `cutline.rc` compilation still needs `llvm-rc` on
+Windows and is not part of the release path.

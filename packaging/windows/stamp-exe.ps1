@@ -6,9 +6,8 @@
 .DESCRIPTION
     Uses rcedit (downloaded into RUNNER_TEMP, SHA-256 verified) to embed the
     application icon and VERSIONINFO strings into cutline.exe after Blood builds
-    it. Blood 0.0.21 links the executable with the GUI subsystem configured in
-    package.blood; this script supplies the Explorer-visible metadata that the
-    linker cannot take from a .res file.
+    it. Blood 0.0.21 links a console-subsystem executable; this script supplies
+    the Explorer-visible metadata and flips the PE subsystem to Windows GUI.
 
 .PARAMETER Exe
     Path to the built executable.
