@@ -20,6 +20,8 @@ jobs:
           curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
           sh install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Fetch Blood packages
+        run: blood pkg fetch
       - name: Build
         run: |
           mkdir -p dist
@@ -41,6 +43,9 @@ jobs:
           Invoke-WebRequest -Uri https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.ps1 -OutFile install.ps1
           pwsh -File install.ps1 -Version 0.0.21
           "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Fetch Blood packages
+        shell: pwsh
+        run: blood pkg fetch
       - name: Build
         shell: pwsh
         run: |
