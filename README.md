@@ -8,13 +8,13 @@ Cutline is a native macOS and Windows desktop app for drawing, importing and arr
 
 ## Status
 
-Cutline is a **v0.3 preview**. It is usable today for vector design and FCM export, but it does not yet cover everything CanvasWorkspace does. The honest list:
+Cutline is a **v0.4 preview**. It is usable today for vector design and FCM export, but it does not yet cover everything CanvasWorkspace does. The honest list:
 
-| Area | v0.3 |
+| Area | v0.4 |
 |---|---|
 | Draw | Rectangle, ellipse, polygon, line and freehand paths on every CanvasWorkspace artboard: 12×12 and 12×24 mats, A4, Letter, Postcard, A3 and Ledger in both orientations, and rolled material (12×36 in default) in both orientations. The canvas shows the cuttable area inside the mat margins |
-| Edit | Select with click or marquee, Shift/Cmd-click multi-select, drag to move, eight on-canvas resize handles, nudge (Shift = 10 mm), duplicate, delete, scale, rotate 90°, flip, centre, undo/redo, show/hide, Space/middle-drag pan, scroll pan, Cmd/Ctrl-scroll zoom |
-| Import | SVG (paths, shapes, groups, transforms), ASCII DXF (lines, polylines, circles, arcs, ellipses), FCM/VCM including CanvasWorkspace grouped pieces with correct transform units, `.cutline` projects (including old v0.1 projects). Imports that fall outside the cut area are scaled and centred into it |
+| Design | Draw rectangles, ellipses, polygons, lines and freehand paths from scratch; select/marquee/Shift-click, drag, uniform corner scaling, rotate 90°, flip, duplicate, delete, nudge, centre, layer visibility, undo/redo, pan/zoom |
+| Import | SVG (paths, shapes, groups, transforms, smooth cubic arcs), ASCII DXF (lines, polylines, circles, arcs, ellipses), 8/16-bit PNG raster tracing into closed cut outlines, FCM/VCM including CanvasWorkspace grouped pieces with correct transform units, `.cutline` projects (including old v0.1 projects). Imports that fall outside the cut area are scaled and centred into it |
 | Export | CanvasWorkspace-style single-piece FCM with grouped paths, correct cuttable-area page size, transform units, thumbnail and piece/outline data; `.cutline` project files |
 | Layers | Flat object list with visibility and selection |
 | Device | USB detection and identification of a connected ScanNCut on macOS and Windows. On Windows it distinguishes "no cutter" from "cutter found, driver needed"; see [Windows USB notes](docs/USB_WINDOWS.md) |
@@ -50,6 +50,8 @@ blood build cutline.main -o target/cutline
 
 The ScanNCut's vendor USB interface does not appear under Brother's WinUSB interface GUID until a WinUSB driver is bound to it. If CanvasWorkspace has never been installed on that Windows PC, Cutline now detects the physical cutter and shows **ScanNCut found — driver needed** instead of "No cutter".
 
+`Cutline.exe` is a Windows GUI-subsystem executable with embedded icon and version resources. It has no log4cplus, Java, Python or console-window dependency; if a log4cplus dialog still appears on a PC, it comes from another installed application or shell hook rather than from Cutline.
+
 There are two ways to bind the driver:
 
 1. **Brother's official CanvasWorkspace (recommended, signed).** Install it once; it installs Brother's signed WinUSB driver, after which Cutline works without CanvasWorkspace running.
@@ -64,7 +66,8 @@ Reconnect USB and press **Refresh** after the driver is installed. An unsigned c
 - Pan with Space-drag or a middle-mouse drag, pan with two-finger/wheel scroll, and zoom with Cmd/Ctrl-scroll, the status-bar `−`/`+`/`Fit` buttons, or `+`/`-`/`0`. Arrow keys nudge 1 mm (Shift = 10 mm); `Delete`/`Backspace` removes the selection; Cmd+Z / Shift+Cmd+Z undo and redo; Cmd+D duplicates; Cmd+A selects all.
 - Pick a mat or artboard at the top of the right panel. The outer border is the full mat; the blue outline is the cuttable area after CanvasWorkspace's margins. Exact sizes and margins are in [docs/MATS.md](docs/MATS.md).
 - New shapes default to **Cut**. Select one or more shapes and use the Selection card to mark them Cut, Draw or Score; the canvas colour follows the tool.
-- `Import` accepts `.svg`, `.dxf`, `.fcm`, `.vcm` and `.cutline`. Imported designs are kept in place when they fit inside the cut area; ones that are outside or too large are uniformly scaled and centred inside it.
+- `Import` accepts `.svg`, `.dxf`, `.png`, `.fcm`, `.vcm` and `.cutline`. Imported designs are kept in place when they fit inside the cut area; ones that are outside or too large are uniformly scaled and centred inside it.
+- PNG imports trace dark ink on opaque images, or opaque pixels on transparent images, into closed cut outlines. 8-bit and 16-bit non-interlaced PNGs are supported; the traced artwork is fitted to the cut area.
 - `Export FCM` writes the file to save to a USB stick (machine: **Retrieve Data → USB**) or to the machine's memory.
 - `Send to cutter` exports an FCM in memory and tries the USB cable transfer. The cutter only receives the design; it never starts cutting from the computer.
 
@@ -80,6 +83,7 @@ Everything app-facing is Blood. The only C / Objective-C is a small platform shi
 | `fcm.blood` | FCM/VCM parser and encoder, thumbnail generator, model ↔ FCM conversion |
 | `import_svg.blood` | Dependency-free SVG geometry importer |
 | `import_dxf.blood` | ASCII DXF importer |
+| `import_raster.blood` | PNG decoder and raster-to-outline tracer |
 | `project.blood` | `.cutline` plain-text project format |
 | `usb.blood` | USB service, device states, frame builder and response handling |
 | `dialogs.blood` | Native open/save dialog wrappers |

@@ -420,7 +420,7 @@ priv fn add_imported(mut s: State, label: str, shapes: Vec<Shape>) {
 }
 
 priv fn import_file(mut s: State) needs { std.sys.Fs, DialogSys } {
-    let path = open_dialog("Import a design", ["svg", "dxf", "fcm", "cutline"]) ?? ""
+    let path = open_dialog("Import a design", ["svg", "dxf", "fcm", "vcm", "png", "cutline"]) ?? ""
     if path.is_empty() { return }
     if path.ends_with(".cutline") {
         open_project_at(mut s, path)
@@ -446,6 +446,16 @@ priv fn import_file(mut s: State) needs { std.sys.Fs, DialogSys } {
         add_imported(mut s, "DXF", imported)
         return
     }
+    if path.ends_with(".png") {
+        let bytes = std.sys.Fs.read(path) catch { _ => { s.status = "Could not read the PNG file"; return } }
+        let shapes = trace_png(bytes, std.f64.max(10.0, s.cut_width() - 12.0), std.f64.max(10.0, s.cut_height() - 12.0), s.next_id) catch {
+            RasterError.Malformed { message } => { s.status = "PNG error: ${message}"; return }
+            RasterError.Unsupported { message } => { s.status = "PNG error: ${message}"; return }
+        }
+        if shapes.len() == 0u64 { s.status = "No printable shapes found in PNG"; return }
+        add_imported(mut s, "PNG", shapes)
+        return
+    }
     if path.ends_with(".fcm") || path.ends_with(".vcm") {
         let bytes = std.sys.Fs.read(path) catch { _ => { s.status = "Could not read the FCM file"; return } }
         let doc = parse(bytes) catch {
@@ -456,7 +466,7 @@ priv fn import_file(mut s: State) needs { std.sys.Fs, DialogSys } {
         add_imported(mut s, "FCM", imported)
         return
     }
-    s.status = "Unsupported file type. Import SVG, DXF, FCM or .cutline."
+    s.status = "Unsupported file type. Import SVG, DXF, PNG, FCM, VCM or .cutline."
 }
 
 priv fn open_project_at(mut s: State, path: str) needs { std.sys.Fs } {
@@ -1360,7 +1370,7 @@ priv fn draw_right(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
         }
         v.scroll("layers", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }) { mut v =>
             if s.shapes.len() == 0u64 {
-                v.text("empty", "Draw a shape, or import SVG, DXF or FCM.", meta)
+                v.text("empty", "Draw a shape, or import SVG, DXF, PNG or FCM.", meta)
             }
             for i in 0..s.shapes.len() {
                 let sh = s.shapes[i]

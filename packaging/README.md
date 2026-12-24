@@ -11,7 +11,7 @@ a normal build needs no ImageMagick, Python or icon tooling. ImageMagick 7
 | `icon/source.png` | 1024×1024 RGBA master app icon (rendered from `icon/source.svg`) |
 | `icon/source.svg` | Editable vector master of the app icon |
 | `icon/build-icons.sh` | Regenerates `macos/Cutline.icns` and `windows/cutline.ico` from `source.png` |
-| `macos/Info.plist` | macOS bundle metadata (Cutline 0.3.2, `com.cutline.app`, macOS 15+) |
+| `macos/Info.plist` | macOS bundle metadata (Cutline 0.4.0, `com.cutline.app`, macOS 15+) |
 | `macos/Cutline.icns` | Ready-to-use macOS icon (iconset + `iconutil`) |
 | `macos/build-app.sh` | Builds `dist/Cutline.app` and `dist/cutline-macos-arm64.zip` |
 | `windows/cutline.ico` | Multi-resolution Windows icon |
@@ -48,7 +48,7 @@ Measured on the checked-in assets:
 `Info.plist` keys: `CFBundleName`/`CFBundleDisplayName` `Cutline`,
 `CFBundleIdentifier` `com.cutline.app`, `CFBundleExecutable` `Cutline`,
 `CFBundleIconFile` `Cutline`, `CFBundlePackageType` `APPL`,
-`CFBundleShortVersionString`/`CFBundleVersion` `0.3.2`,
+`CFBundleShortVersionString`/`CFBundleVersion` `0.4.0`,
 `LSMinimumSystemVersion` `15.0`, `NSHighResolutionCapable` `true`,
 `CFBundleInfoDictionaryVersion` `6.0`, `NSHumanReadableCopyright`.
 
@@ -100,7 +100,7 @@ Any release job that attaches assets should upload
 
 `cutline.ico` contains nine frames: 16, 20, 24, 32, 40, 48, 64, 128 and 256 px.
 `cutline.rc` binds it as `IDI_ICON1 ICON "cutline.ico"` and adds a `VERSIONINFO`
-block (Cutline 0.3.2, product name, original filename `Cutline.exe`).
+block (Cutline 0.4.0, product name, original filename `Cutline.exe`).
 `packaging/windows/cutline.res` is a build artifact and is gitignored.
 
 Compile the resource with LLVM's resource compiler:

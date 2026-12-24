@@ -10,7 +10,7 @@ run = "blood check"
 
 [tasks.lint]
 description = "Run the Blood linter"
-run = "blood lint main.blood fcm.blood geom.blood import_svg.blood import_dxf.blood project.blood usb.blood dialogs.blood model.blood"
+run = "blood lint main.blood fcm.blood geom.blood import_svg.blood import_dxf.blood project.blood usb.blood dialogs.blood model.blood import_raster.blood"
 
 [tasks.build]
 description = "Build the native Cutline binary for this machine"
