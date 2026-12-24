@@ -60,7 +60,7 @@ pub fn probe() -> DeviceInfo needs { UsbSys } {
             version: ""
             spec: ""
             grade: ""
-            message: "The ScanNCut is connected, but Windows has no driver bound to it. Run Brother's CanvasWorkspace installer once (it installs the signed WinUSB driver), or run drivers/windows/install-driver.ps1 as administrator, then press Refresh."
+            message: "The ScanNCut is connected, but Windows has no WinUSB driver bound to it. Install Brother's official CanvasWorkspace once (recommended: it installs the signed driver Windows accepts), then press Refresh. Cutline's own INF under drivers/windows is unsigned and stock Windows blocks it with 0xE000022F unless test signing or a signed catalog is used."
         }
     }
     if found != 1 {

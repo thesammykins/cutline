@@ -832,7 +832,7 @@ priv fn draw_right(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
                 v.text("devmeta", "USB · firmware ${s.version} · connected", meta)
             } else if s.usb_state == 2u8 {
                 v.text("devname", "ScanNCut found — driver needed", body)
-                v.text("devmeta", "Install the WinUSB driver, then press Refresh", meta)
+                v.text("devmeta", "Install Brother's CanvasWorkspace driver once, then press Refresh", meta)
             } else if s.usb_state == 3u8 {
                 v.text("devname", "ScanNCut found — not responding", body)
                 v.text("devmeta", "Close CanvasWorkspace, reconnect USB, then Refresh", meta)

@@ -87,15 +87,26 @@ if ($add.ExitCode -ne 0) {
     $hex = '0x{0:X8}' -f ($code -band 0xFFFFFFFF)
     Write-Host ''
     Write-Host "pnputil failed with exit code $code ($hex)."
-    Write-Host 'Common causes:'
-    Write-Host '  - 0xE000022F / 0x800B0100 / 0x800B0109: the INF or catalog is not digitally signed.'
-    Write-Host '    Stock Windows 10/11 rejects unsigned driver packages. Options:'
-    Write-Host "      1. Install official CanvasWorkspace once; it ships and installs Brother's signed WinUSB driver."
-    Write-Host '      2. Sign this package with a test or attestation certificate (Inf2Cat + signtool).'
-    Write-Host '      3. On a development machine only, use test signing or boot-time "Disable driver signature enforcement".'
-    Write-Host '    Details and trade-offs are in drivers/windows/README.md.'
-    Write-Host '  - Access denied: re-run this script as Administrator.'
-    Write-Host '  - Close CanvasWorkspace, unplug and replug the cutter, then run again.'
+    if (($code -band 0xFFFFFFFF) -eq 0xE000022F) {
+        Write-Host ''
+        Write-Host 'Windows rejected this INF because it is not digitally signed (0xE000022F).'
+        Write-Host "This is expected on stock Windows 10/11 and is not a Cutline bug. The recommended fix is:"
+        Write-Host "  1. Install Brother's official CanvasWorkspace for Windows once. It installs Brother's signed WinUSB driver."
+        Write-Host '  2. Close CanvasWorkspace, return to Cutline and press Refresh. CanvasWorkspace does not need to keep running.'
+        Write-Host '  3. Developer-only alternatives: sign this INF with a test/attestation certificate, or boot with'
+        Write-Host '     "Disable driver signature enforcement" for one session and run this script again.'
+        Write-Host 'See drivers/windows/README.md for details.'
+    } else {
+        Write-Host 'Common causes:'
+        Write-Host '  - 0xE000022F / 0x800B0100 / 0x800B0109: the INF or catalog is not digitally signed.'
+        Write-Host '    Stock Windows 10/11 rejects unsigned driver packages. Options:'
+        Write-Host "      1. Install official CanvasWorkspace once; it ships and installs Brother's signed WinUSB driver."
+        Write-Host '      2. Sign this package with a test or attestation certificate (Inf2Cat + signtool).'
+        Write-Host '      3. On a development machine only, use test signing or boot-time "Disable driver signature enforcement".'
+        Write-Host '    Details and trade-offs are in drivers/windows/README.md.'
+        Write-Host '  - Access denied: re-run this script as Administrator.'
+        Write-Host '  - Close CanvasWorkspace, unplug and replug the cutter, then run again.'
+    }
     if ($FromElevated) { Read-Host 'Press Enter to close' }
     exit $code
 }

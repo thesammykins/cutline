@@ -50,7 +50,9 @@ blood build cutline.main -o target/cutline
 
 The ScanNCut's vendor USB interface does not appear under Brother's WinUSB interface GUID until a WinUSB driver is bound to it. If CanvasWorkspace has never been installed on that Windows PC, Cutline now detects the physical cutter and shows **ScanNCut found — driver needed** instead of "No cutter".
 
-The easiest fix is to install Brother's official CanvasWorkspace once; it installs Brother's signed WinUSB driver, after which Cutline works without CanvasWorkspace running. Alternatively, Cutline ships an unsigned WinUSB INF and installer under `drivers/windows/`; stock Windows 10/11 with driver signature enforcement may reject that package, so read [Windows USB notes](docs/USB_WINDOWS.md) and [the driver README](drivers/windows/README.md) first. Reconnect USB and press **Refresh** after installing a driver.
+The fix is to install Brother's official CanvasWorkspace once; it installs Brother's signed WinUSB driver, after which Cutline works without CanvasWorkspace running. Reconnect USB and press **Refresh** after the driver is installed.
+
+Cutline also ships an unsigned WinUSB INF and installer under `drivers/windows/`. On stock Windows 10/11 that installer fails with **exit code -536870353 (`0xE000022F`)** because Windows rejects unsigned driver packages. That is expected; use Brother's signed driver unless you are deliberately signing the INF or testing on a development machine with driver signature enforcement relaxed. See [Windows USB notes](docs/USB_WINDOWS.md) and [the driver README](drivers/windows/README.md).
 
 ## Using Cutline
 
