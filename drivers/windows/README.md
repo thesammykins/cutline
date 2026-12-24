@@ -16,19 +16,23 @@ This uses Brother's signed package and is the most reliable path on Windows 11 w
 
 ## Option 2: Cutline's signed release driver package
 
-The Windows zip published on the Cutline releases page contains:
+The Windows zip published on the Cutline releases page contains a `Cutline\` folder:
 
 ```text
-cutline.exe
-cutline.ico
-cutline-scanncut.inf
-cutline-scanncut.cat
-cutline-signing.cer
-install-driver.ps1
-README.md
+Cutline\
+  Cutline.exe          (GUI executable with embedded icon and version info)
+  README.md
+  LICENSE
+  drivers\
+    windows\
+      cutline-scanncut.inf
+      cutline-scanncut.cat
+      cutline-signing.cer
+      install-driver.ps1
+      README.md
 ```
 
-Run from an Administrator PowerShell in the extracted folder:
+Run from an Administrator PowerShell in `Cutline\drivers\windows\`:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install-driver.ps1
@@ -85,4 +89,4 @@ Caveat: Zadig's generated INF usually registers its own device interface GUID, n
 - The INF follows Microsoft's universal WinUSB INF template (x64 and ARM64, Windows 10/11). CI verifies on Windows Server 2025 that Inf2Cat + signtool produce a catalog that `signtool verify /pa` accepts and `pnputil /add-driver /install` stages after the certificate is trusted. It has not been tested with a physical ScanNCut on Windows here.
 - It binds only `USB\VID_04F9&PID_210F`; other ScanNCut models need their own PID entry.
 - It does not modify firmware, flash anything or copy Brother software.
-- The release certificate is self-signed and unique per build; it is not a publicly trusted publisher identity and does not give `cutline.exe` a CA signature.
+- The release certificate is self-signed and unique per build; it is not a publicly trusted publisher identity and does not give `Cutline.exe` a CA signature.

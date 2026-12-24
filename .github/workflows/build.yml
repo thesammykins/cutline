@@ -53,14 +53,21 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           blood build cutline.main -o dist\cutline.exe
+      - name: Stamp executable resources
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File packaging\windows\stamp-exe.ps1 -Exe dist\cutline.exe
       - name: Build and sign driver package
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\sign-driver.ps1 -VerifyInstall
       - name: Stage Windows package
         shell: pwsh
         run: |
-          Copy-Item packaging\windows\cutline.ico dist\cutline.ico
-          Compress-Archive -Path dist\cutline.exe,dist\cutline.ico,dist\driver\* -DestinationPath dist\cutline-windows-x86_64.zip -Force
+          New-Item -ItemType Directory -Force -Path dist\Cutline\drivers\windows | Out-Null
+          Copy-Item dist\cutline.exe dist\Cutline\Cutline.exe
+          Copy-Item README.md dist\Cutline\README.md
+          Copy-Item LICENSE dist\Cutline\LICENSE
+          Copy-Item dist\driver\* dist\Cutline\drivers\windows\
+          Compress-Archive -Path dist\Cutline -DestinationPath dist\cutline-windows-x86_64.zip -Force
       - uses: actions/upload-artifact@v4
         with:
           name: cutline-windows-x86_64

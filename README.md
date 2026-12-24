@@ -25,7 +25,7 @@ The FCM reader/writer is checked against real files: parsing and re-encoding `li
 
 ## Install and run
 
-Prebuilt builds for macOS arm64 and Windows x86_64 are attached to [Releases](https://github.com/thesammykins/cutline/releases). The macOS download is a `Cutline.app` bundle with the app icon and ad-hoc signature.
+Prebuilt builds for macOS arm64 and Windows x86_64 are attached to [Releases](https://github.com/thesammykins/cutline/releases). The macOS download is a `Cutline.app` bundle with the app icon and ad-hoc signature. The Windows zip contains a `Cutline\` folder with `Cutline.exe` (embedded icon and version resources, GUI subsystem), README/LICENSE and `drivers\windows\` for the optional signed driver package.
 
 Cutline builds with Blood **0.0.21** and its first-party `ui` package family. Follow Blood's [Get started](https://github.com/anomalyco/blood#get-started) instructions once (Xcode Command Line Tools on macOS 15+ Apple Silicon; Clang/LLVM, Visual Studio Build Tools and PowerShell 7 on Windows 10/11).
 
@@ -53,7 +53,7 @@ The ScanNCut's vendor USB interface does not appear under Brother's WinUSB inter
 There are two ways to bind the driver:
 
 1. **Brother's official CanvasWorkspace (recommended, signed).** Install it once; it installs Brother's signed WinUSB driver, after which Cutline works without CanvasWorkspace running.
-2. **Cutline's signed release driver package.** The Windows zip includes `cutline-scanncut.inf`, a signed `cutline-scanncut.cat`, a release-specific `cutline-signing.cer` and `install-driver.ps1`. Run `install-driver.ps1` as Administrator; it asks for consent before adding the public certificate to `LocalMachine\Root` and `LocalMachine\TrustedPublisher`, then installs the driver with `pnputil`. The private key is discarded after signing. This is a self-signed per-release certificate, not a CA-verified publisher identity, so use CanvasWorkspace instead if you do not want to trust it.
+2. **Cutline's signed release driver package.** The Windows zip includes `Cutline\drivers\windows\` with `cutline-scanncut.inf`, a signed `cutline-scanncut.cat`, a release-specific `cutline-signing.cer` and `install-driver.ps1`. Run `install-driver.ps1` as Administrator; it asks for consent before adding the public certificate to `LocalMachine\Root` and `LocalMachine\TrustedPublisher`, then installs the driver with `pnputil`. The private key is discarded after signing. This is a self-signed per-release certificate, not a CA-verified publisher identity, so use CanvasWorkspace instead if you do not want to trust it.
 
 Reconnect USB and press **Refresh** after the driver is installed. An unsigned copy from the source tree is rejected with **exit code -536870353 (`0xE000022F`)**; use the release zip, or build the signed package on Windows with `packaging/windows/sign-driver.ps1`. See [Windows USB notes](docs/USB_WINDOWS.md) and [the driver README](drivers/windows/README.md).
 

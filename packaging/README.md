@@ -15,8 +15,9 @@ a normal build needs no ImageMagick, Python or icon tooling. ImageMagick 7
 | `macos/Cutline.icns` | Ready-to-use macOS icon (iconset + `iconutil`) |
 | `macos/build-app.sh` | Builds `dist/Cutline.app` and `dist/cutline-macos-arm64.zip` |
 | `windows/cutline.ico` | Multi-resolution Windows icon |
-| `windows/cutline.rc` | Windows resource script: icon plus version info |
+| `windows/cutline.rc` | Reference Windows resource script: icon plus version info |
 | `windows/make-resource.ps1` | Locates `llvm-rc` and compiles `cutline.rc` to `cutline.res` |
+| `windows/stamp-exe.ps1` | Embeds the icon/version via rcedit and sets the Windows GUI subsystem on `Cutline.exe` |
 | `windows/sign-driver.ps1` | Runs Inf2Cat/SignTool to create the signed WinUSB driver package in `dist\driver` |
 
 ## Regenerating the icons
@@ -99,7 +100,7 @@ Any release job that attaches assets should upload
 
 `cutline.ico` contains nine frames: 16, 20, 24, 32, 40, 48, 64, 128 and 256 px.
 `cutline.rc` binds it as `IDI_ICON1 ICON "cutline.ico"` and adds a `VERSIONINFO`
-block (Cutline 0.3.2, product name, original filename `cutline.exe`).
+block (Cutline 0.3.2, product name, original filename `Cutline.exe`).
 `packaging/windows/cutline.res` is a build artifact and is gitignored.
 
 Compile the resource with LLVM's resource compiler:
@@ -120,30 +121,39 @@ llvm-rc /fo cutline.res cutline.rc
 
 ### How the icon reaches Windows Explorer
 
-Windows Explorer shows an application icon and version strings for
-`cutline.exe` only when a compiled `cutline.res` is linked into the
-executable. Blood 0.0.21 rejects file paths in `Link.ld_flags`, so Cutline
-v0.3.2 ships `cutline.ico` alongside `cutline.exe` instead (macOS uses the full
-`Cutline.app` bundle and its `.icns`). `cutline.rc` and
-`packaging/windows/make-resource.ps1` are included so a future release or a
-custom build can compile the resource with `llvm-rc` once Blood exposes a
-supported way to pass a resource object to `lld-link`. Until then the `.ico`
-can be assigned to a shortcut or used by an installer.
+Blood 0.0.21 links a console-subsystem executable and its manifest does not include an
+icon. `packaging/windows/stamp-exe.ps1` post-processes the built `dist\cutline.exe`:
+
+1. Runs the pinned rcedit 2.0.0 release (`rcedit-x64.exe`, SHA-256
+   `3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a`) to embed
+   `packaging\windows\cutline.ico` and the version strings from `package.blood`.
+2. Flips the PE optional-header `Subsystem` field to `IMAGE_SUBSYSTEM_WINDOWS_GUI` (2)
+   so double-clicking `Cutline.exe` opens the app directly with no console window.
+
+CI copies the stamped executable into a `Cutline\` folder with `README.md`, `LICENSE`, and
+`drivers\windows\` (INF, signed CAT, certificate, installer, driver README), then zips
+that folder. macOS uses `Cutline.app` with its `.icns`. `cutline.rc` and
+`make-resource.ps1` remain available for manual `llvm-rc` experiments but are not needed
+by the release workflow.
 
 ### CI steps (`build.yml`, Windows job)
 
-The workflow signs the driver package before zipping it (see `drivers/windows/README.md`):
-
 ```yaml
+      - name: Stamp executable resources
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File packaging\windows\stamp-exe.ps1 -Exe dist\cutline.exe
       - name: Build and sign driver package
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\sign-driver.ps1 -VerifyInstall
       - name: Stage Windows package
         shell: pwsh
         run: |
-          Copy-Item packaging\windows\cutline.ico dist\cutline.ico
-          Compress-Archive -Path dist\cutline.exe,dist\cutline.ico,dist\driver\* `
-            -DestinationPath dist\cutline-windows-x86_64.zip -Force
+          New-Item -ItemType Directory -Force -Path dist\Cutline\drivers\windows | Out-Null
+          Copy-Item dist\cutline.exe dist\Cutline\Cutline.exe
+          Copy-Item README.md dist\Cutline\README.md
+          Copy-Item LICENSE dist\Cutline\LICENSE
+          Copy-Item dist\driver\* dist\Cutline\drivers\windows\
+          Compress-Archive -Path dist\Cutline -DestinationPath dist\cutline-windows-x86_64.zip -Force
 ```
 
 ## Validation performed on macOS
@@ -159,6 +169,6 @@ The workflow signs the driver package before zipping it (see `drivers/windows/RE
 | `codesign --verify --deep --strict dist/Cutline.app` | valid on disk; satisfies its Designated Requirement (adhoc, `com.cutline.app`) |
 | `unzip dist/cutline-macos-arm64.zip` then `codesign --verify` | passes; `Contents/MacOS/Cutline` keeps mode `755` |
 
-Not verified locally: compiling `cutline.rc` needs `llvm-rc` on Windows;
-Cutline v0.3.2 does not link the `.res` because Blood 0.0.21 refuses file paths
-in `ld_flags`. The checked-in `.ico` is shipped beside the executable instead.
+Windows resource stamping, icon embedding, GUI subsystem, and the zip layout are verified
+by the Windows CI job. `cutline.rc` compilation still needs `llvm-rc` on Windows and is
+not part of the release path.
