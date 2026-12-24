@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#222833"/>
+      <stop offset="0.55" stop-color="#11151c"/>
+      <stop offset="1" stop-color="#07090d"/>
+    </linearGradient>
+    <linearGradient id="coral" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff8b82"/>
+      <stop offset="0.55" stop-color="#ff5d60"/>
+      <stop offset="1" stop-color="#e8384f"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8fe3ff"/>
+      <stop offset="1" stop-color="#3cb8f5"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.68" cy="0.56" r="0.48">
+      <stop offset="0" stop-color="#ff5d60" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#ff5d60" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="card">
+      <rect x="64" y="64" width="896" height="896" rx="208"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect x="64" y="64" width="896" height="896" fill="url(#bg)"/>
+    <rect x="64" y="64" width="896" height="896" fill="url(#glow)"/>
+    <!-- mat sheet -->
+    <rect x="176" y="176" width="672" height="672" rx="44" fill="#ffffff" fill-opacity="0.035" stroke="#ffffff" stroke-opacity="0.13" stroke-width="3"/>
+    <!-- mat grid -->
+    <g stroke="#ffffff" stroke-opacity="0.075" stroke-width="3">
+      <path d="M344 176V848 M512 176V848 M680 176V848"/>
+      <path d="M176 344H848 M176 512H848 M176 680H848"/>
+    </g>
+    <!-- secondary cyan draw pass -->
+    <path d="M256 760 L256 678 Q256 650 284 650 L360 650" fill="none" stroke="url(#cyan)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" opacity="0.95"/>
+    <!-- main coral cut path: an open, precision cut square -->
+    <path d="M348 696 L348 380 Q348 312 416 312 L604 312 Q672 312 672 380 L672 548" fill="none" stroke="#ff5d60" stroke-opacity="0.28" stroke-width="96" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M348 696 L348 380 Q348 312 416 312 L604 312 Q672 312 672 380 L672 548" fill="none" stroke="url(#coral)" stroke-width="62" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- blade point at the open end -->
+    <circle cx="672" cy="548" r="70" fill="#ff5d60" fill-opacity="0.18"/>
+    <rect x="620" y="496" width="104" height="104" rx="20" transform="rotate(45 672 548)" fill="#f8fbff"/>
+    <rect x="644" y="520" width="56" height="56" rx="10" transform="rotate(45 672 548)" fill="#ff5d60"/>
+    <!-- small registration ticks -->
+    <g fill="#8fe3ff">
+      <circle cx="242" cy="242" r="10"/>
+      <circle cx="782" cy="242" r="10"/>
+      <circle cx="782" cy="782" r="10"/>
+      <circle cx="242" cy="782" r="10"/>
+    </g>
+  </g>
+  <!-- subtle rim -->
+  <rect x="66" y="66" width="892" height="892" rx="206" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="4"/>
+</svg>

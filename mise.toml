@@ -19,3 +19,7 @@ run = "mkdir -p target && blood build cutline.main -o target/cutline"
 [tasks.run]
 description = "Build and open Cutline (pass a .cutline file to open it)"
 run = "mkdir -p target && blood build cutline.main -o target/cutline && ./target/cutline"
+
+[tasks.app]
+description = "Build the macOS Cutline.app bundle and zip (macOS only)"
+run = "mise run build && sh packaging/macos/build-app.sh target/cutline"

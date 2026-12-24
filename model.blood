@@ -65,20 +65,47 @@ pub struct Shape {
     pub segs: Vec<Segment>
 }
 
-/// A mat preset. Width and height are millimetres.
-@derive(Show)
-pub struct MatSize {
+/// A mat or artboard preset. Width and height are the full artboard in millimetres; the four
+/// margins are the non-cuttable strips CanvasWorkspace leaves around the cut area.
+priv struct MatSize {
     pub name: str
     pub width: f64
     pub height: f64
+    pub cut_left: f64
+    pub cut_top: f64
+    pub cut_right: f64
+    pub cut_bottom: f64
+    /// CanvasWorkspace FCM CuttingMatID for this preset.
+    pub mat_id: u32
 }
 
+priv fn mat_entry(name: str, width: f64, height: f64, left: f64, top: f64, right: f64, bottom: f64, mat_id: u32) -> MatSize {
+    MatSize { name: name.clone(), width, height, cut_left: left, cut_top: top, cut_right: right, cut_bottom: bottom, mat_id }
+}
+
+/// Official CanvasWorkspace artboard sizes for the SDX1200 generation.
+///
+/// The first five entries keep the original v0.1 ordering so existing `.cutline` files keep
+/// their mat selection. 12 x 12 / 12 x 24 mats and the paper artboards use the margins from
+/// CanvasWorkspace's CanvasSizeInfo. Rolled material uses CanvasWorkspace's default 914.4 mm
+/// length; Cutline does not expose arbitrary roll-length entry yet.
 pub fn mat_presets() -> Vec<MatSize> {
     let mats: Vec<MatSize> = []
-    mats.push(MatSize { name: "12 × 12 in mat", width: 304.8, height: 304.8 })
-    mats.push(MatSize { name: "12 × 24 in mat", width: 304.8, height: 609.6 })
-    mats.push(MatSize { name: "A4", width: 210.0, height: 297.0 })
-    mats.push(MatSize { name: "US Letter", width: 215.9, height: 279.4 })
-    mats.push(MatSize { name: "A3", width: 297.0, height: 420.0 })
+    // 0-4: original v0.1 order
+    mats.push(mat_entry("12 × 12 in mat", 304.8, 304.8, 3.0, 3.0, 5.13, 3.0, 0u32))
+    mats.push(mat_entry("12 × 24 in mat", 304.8, 609.6, 3.0, 3.0, 5.13, 3.0, 1u32))
+    mats.push(mat_entry("A4 · portrait", 210.0, 297.0, 3.0, 3.0, 3.0, 3.0, 0u32))
+    mats.push(mat_entry("US Letter · portrait", 215.9, 279.4, 3.0, 3.0, 3.0, 3.0, 0u32))
+    mats.push(mat_entry("A3 · portrait", 297.0, 420.0, 3.0, 3.0, 3.0, 3.0, 1u32))
+    // Additional artboards and orientations
+    mats.push(mat_entry("A4 · landscape", 297.0, 210.0, 3.0, 3.0, 3.0, 3.0, 0u32))
+    mats.push(mat_entry("US Letter · landscape", 279.4, 215.9, 3.0, 3.0, 3.0, 3.0, 0u32))
+    mats.push(mat_entry("A3 · landscape", 420.0, 297.0, 3.0, 3.0, 3.0, 3.0, 16u32))
+    mats.push(mat_entry("Postcard · portrait", 100.0, 148.0, 3.0, 3.0, 3.0, 3.0, 0u32))
+    mats.push(mat_entry("Postcard · landscape", 148.0, 100.0, 3.0, 3.0, 3.0, 3.0, 0u32))
+    mats.push(mat_entry("Ledger · portrait", 279.4, 431.8, 3.0, 3.0, 3.0, 3.0, 1u32))
+    mats.push(mat_entry("Ledger · landscape", 431.8, 279.4, 3.0, 3.0, 3.0, 3.0, 18u32))
+    mats.push(mat_entry("Rolled material · 12 × 36 in", 304.8, 914.4, 25.0, 10.0, 28.0, 33.5, 13u32))
+    mats.push(mat_entry("Rolled material · 36 × 12 in", 914.4, 304.8, 10.0, 28.0, 33.5, 25.0, 14u32))
     mats
 }

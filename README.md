@@ -8,24 +8,24 @@ Cutline is a native macOS and Windows desktop app for drawing, importing and arr
 
 ## Status
 
-Cutline is a **v0.1 preview**. It is usable today for vector design and FCM export, but it does not yet cover everything CanvasWorkspace does. The honest list:
+Cutline is a **v0.2 preview**. It is usable today for vector design and FCM export, but it does not yet cover everything CanvasWorkspace does. The honest list:
 
-| Area | v0.1 |
+| Area | v0.2 |
 |---|---|
-| Draw | Rectangle, ellipse, polygon, line and freehand paths on a 12×12, 12×24, A4, Letter or A3 mat |
+| Draw | Rectangle, ellipse, polygon, line and freehand paths on every CanvasWorkspace artboard: 12×12 and 12×24 mats, A4, Letter, Postcard, A3 and Ledger in both orientations, and rolled material (12×36 in default) in both orientations. The canvas shows the cuttable area inside the mat margins |
 | Edit | Select, move, nudge, duplicate, delete, scale, rotate 90°, flip, centre, undo/redo, show/hide |
-| Import | SVG (paths, shapes, groups, transforms), ASCII DXF (lines, polylines, circles, arcs, ellipses), FCM/VCM, `.cutline` projects |
-| Export | FCM with a valid 88×88 thumbnail and machine-readable piece/outline data; `.cutline` project files |
+| Import | SVG (paths, shapes, groups, transforms), ASCII DXF (lines, polylines, circles, arcs, ellipses), FCM/VCM, `.cutline` projects (including old v0.1 projects) |
+| Export | FCM with the cuttable-area page size, valid 88×88 thumbnail and machine-readable piece/outline data; `.cutline` project files |
 | Layers | Flat object list with visibility and selection |
-| Device | USB detection and identification of a connected ScanNCut (firmware and model info) |
+| Device | USB detection and identification of a connected ScanNCut on macOS and Windows. On Windows it distinguishes "no cutter" from "cutter found, driver needed"; see [Windows USB notes](docs/USB_WINDOWS.md) |
 | Send to cutter | Experimental. The app builds and sends the `PCSCAN EXECUTE` transfer frame used by Brother's Windows app and reports the cutter's reply. A confirmed transfer from this Mac build is still open; see [USB notes](docs/USB.md) |
-| Not yet | Text, raster image tracing, SVG text, DXF bulges/splines, rhinestones, seam allowance, print-to-cut registration marks, pattern library, roll feeder, Wi-Fi transfer, CWPRJ import, arbitrary line patterns |
+| Not yet | Text, raster image tracing, SVG text, DXF bulges/splines, rhinestones, seam allowance, print-to-cut registration marks, pattern library, custom roll lengths/large tiling, Wi-Fi transfer, CWPRJ import, arbitrary line patterns |
 
 The FCM reader/writer is checked against real files: parsing and re-encoding `line_cut_REFERENCE.fcm` from `svg2fcm` is byte-identical, and a newly built square FCM survives an encode → parse → shape round trip with exact millimetre coordinates.
 
 ## Install and run
 
-Prebuilt binaries for macOS arm64 and Windows x86_64 are attached to [Releases](https://github.com/thesammykins/cutline/releases).
+Prebuilt builds for macOS arm64 and Windows x86_64 are attached to [Releases](https://github.com/thesammykins/cutline/releases). The macOS download is a `Cutline.app` bundle with the app icon and ad-hoc signature.
 
 Cutline builds with Blood **0.0.21** and its first-party `ui` package family. Follow Blood's [Get started](https://github.com/anomalyco/blood#get-started) instructions once (Xcode Command Line Tools on macOS 15+ Apple Silicon; Clang/LLVM, Visual Studio Build Tools and PowerShell 7 on Windows 10/11).
 
@@ -46,11 +46,16 @@ blood check
 blood build cutline.main -o target/cutline
 ```
 
-On Windows the USB transport uses the in-box WinUSB API (`winusb.dll`) and needs no libusb or extra driver beyond Brother's normal WinUSB device interface.
+### Windows and the WinUSB driver
+
+The ScanNCut's vendor USB interface does not appear under Brother's WinUSB interface GUID until a WinUSB driver is bound to it. If CanvasWorkspace has never been installed on that Windows PC, Cutline now detects the physical cutter and shows **ScanNCut found — driver needed** instead of "No cutter".
+
+The easiest fix is to install Brother's official CanvasWorkspace once; it installs Brother's signed WinUSB driver, after which Cutline works without CanvasWorkspace running. Alternatively, Cutline ships an unsigned WinUSB INF and installer under `drivers/windows/`; stock Windows 10/11 with driver signature enforcement may reject that package, so read [Windows USB notes](docs/USB_WINDOWS.md) and [the driver README](drivers/windows/README.md) first. Reconnect USB and press **Refresh** after installing a driver.
 
 ## Using Cutline
 
 - Choose a tool on the left rail, then drag on the mat. `SEL` selects and moves; `RECT`, `OVAL`, `POLY` and `LINE` drag out shapes; `PEN` draws freehand.
+- Pick a mat or artboard at the top of the right panel. The outer border is the full mat; the blue outline is the cuttable area after CanvasWorkspace's margins. Exact sizes and margins are in [docs/MATS.md](docs/MATS.md).
 - Scroll to zoom. With a shape selected, arrow keys nudge 1 mm and `Delete`/`Backspace` removes it.
 - New shapes default to **Cut**. Select a shape and use the Selection card to mark it Cut, Draw or Score; the canvas colour follows the tool.
 - `Import` accepts `.svg`, `.dxf`, `.fcm`, `.vcm` and `.cutline`. Imported designs are placed with a 10 mm margin on the current mat and can be moved or scaled into place.
@@ -70,9 +75,12 @@ Everything app-facing is Blood. The only C / Objective-C is a small platform shi
 | `import_svg.blood` | Dependency-free SVG geometry importer |
 | `import_dxf.blood` | ASCII DXF importer |
 | `project.blood` | `.cutline` plain-text project format |
-| `usb.blood` | USB service, frame builder and response handling |
+| `usb.blood` | USB service, device states, frame builder and response handling |
 | `dialogs.blood` | Native open/save dialog wrappers |
 | `native/` | IOKit (macOS) and WinUSB (Windows) transport shims; AppKit and comdlg32 file panels |
+| `drivers/windows/` | Optional unsigned WinUSB INF + installer + driver notes |
+| `packaging/` | App icon masters, `.icns`/`.ico`, macOS `Cutline.app` builder and Windows resource files |
+| `docs/MATS.md`, `docs/USB_WINDOWS.md` | Verified mat sizes/margins and Windows USB findings |
 
 The FCM format implementation is ported from the MIT-licensed [open-fcm](https://github.com/markuryy/open-fcm) documentation and code by Markuryy, with credit also to justjanne's `fcmlib` and the [svg2fcm](https://github.com/Guernik/svg2fcm) samples used for verification.
 

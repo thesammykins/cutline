@@ -747,7 +747,9 @@ priv fn shape_minmax(s: Shape) -> (f64, f64, f64, f64) {
 }
 
 /// Build a canonical FCM cut file from editor shapes. One piece is written per visible shape.
-pub fn from_shapes(shapes: [Shape], title: str, mat_w: f64, mat_h: f64) -> FcmFile {
+/// `cut_w` and `cut_h` are the cuttable area in millimetres (not the full mat), matching
+/// CanvasWorkspace's FCM cut data (for example 296.67 x 298.8 mm for a 12 x 12 in mat).
+pub fn from_shapes(shapes: [Shape], title: str, cut_w: f64, cut_h: f64, mat_id: u32) -> FcmFile {
     let pieces: Vec<FcmPiece> = []
     let ids: Vec<u16> = []
     let mut_piece_id: u16 = 0u16
@@ -834,10 +836,10 @@ pub fn from_shapes(shapes: [Shape], title: str, mat_w: f64, mat_h: f64) -> FcmFi
     }
     let cut = FcmCutData {
         file_type: 0x10u32,
-        mat_id: 0u32,
-        cut_width: std.num.max(1i32, mm_to_fcm(mat_w)).to_u32(),
-        cut_height: std.num.max(1i32, mm_to_fcm(mat_h)).to_u32(),
-        seam_allowance_width: 0u32,
+        mat_id,
+        cut_width: std.num.max(1i32, mm_to_fcm(cut_w)).to_u32(),
+        cut_height: std.num.max(1i32, mm_to_fcm(cut_h)).to_u32(),
+        seam_allowance_width: 2000u32,
         alignment: Option<FcmAlignment>.None,
     }
     FcmFile { header, cut, table: FcmTable { ids: move ids, pieces: move pieces } }

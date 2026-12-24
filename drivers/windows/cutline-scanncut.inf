@@ -1,0 +1,48 @@
+; Cutline WinUSB device INF for Brother ScanNCut (USB\VID_04F9&PID_210F).
+;
+; Installs Microsoft's in-box winusb.inf / winusb.sys and registers the same
+; device interface GUID Brother's own brsc318.inf uses. It contains no Brother
+; binaries and does not copy or modify Brother's driver package.
+;
+; This file is unsigned. Stock Windows 10/11 with driver signature enforcement
+; rejects unsigned driver packages (0xE000022F: "The third-party INF does not
+; contain digital signature information"). See README.md for the install
+; options and the catalog-signing path.
+
+[Version]
+Signature  = "$Windows NT$"
+Class      = USBDevice
+ClassGUID  = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider   = %ManufacturerName%
+DriverVer  = 12/24/2026,1.0.0.0
+PnpLockdown = 1
+; Uncomment this after generating and signing a catalog with the WDK tools
+; (Inf2Cat + signtool); the production package needs the signed .cat.
+; CatalogFile = cutline-scanncut.cat
+
+[Manufacturer]
+%ManufacturerName% = Cutline, NTamd64, NTarm64
+
+[Cutline.NTamd64]
+%DeviceName% = Cutline_Install, USB\VID_04F9&PID_210F
+
+[Cutline.NTarm64]
+%DeviceName% = Cutline_Install, USB\VID_04F9&PID_210F
+
+[Cutline_Install]
+Include = winusb.inf
+Needs   = WINUSB.NT
+
+[Cutline_Install.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+
+[Cutline_Install.HW]
+AddReg = Cutline_Install.HW.AddReg
+
+[Cutline_Install.HW.AddReg]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{10CCDC29-3219-4D95-820A-5C22B46B22E2}"
+
+[Strings]
+ManufacturerName = "Cutline"
+DeviceName = "Brother ScanNCut (Cutline WinUSB)"

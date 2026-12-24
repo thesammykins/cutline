@@ -10,6 +10,12 @@ pub struct ProjectData {
     pub shapes: Vec<Shape>
     pub mat_w: f64
     pub mat_h: f64
+    pub mat_index: u64
+    pub cut_left: f64
+    pub cut_top: f64
+    pub cut_right: f64
+    pub cut_bottom: f64
+    pub has_mat_meta: bool
 }
 
 priv fn fmt_num(v: f64) -> str {
@@ -26,10 +32,10 @@ priv fn parse_u64(s: str) -> u64 fails { ProjectError } {
     std.num.parse_u64(s) catch { std.Malformed { .. } => fail ProjectError.Malformed { message: "expected an integer in the project file" }, std.Overflow { .. } => fail ProjectError.Malformed { message: "integer out of range in the project file" } }
 }
 
-pub fn encode_project(shapes: [Shape], mat_w: f64, mat_h: f64) -> str {
+pub fn encode_project(shapes: [Shape], mat_w: f64, mat_h: f64, mat_index: u64, cut_left: f64, cut_top: f64, cut_right: f64, cut_bottom: f64) -> str {
     let b = std.bytes.Bytes.with_capacity(4096u64)
     b.push_str("CUTLINE 1\n")
-    b.push_str("MAT ${fmt_num(mat_w)} ${fmt_num(mat_h)}\n")
+    b.push_str("MAT ${fmt_num(mat_w)} ${fmt_num(mat_h)} ${mat_index} ${fmt_num(cut_left)} ${fmt_num(cut_top)} ${fmt_num(cut_right)} ${fmt_num(cut_bottom)}\n")
     for s in shapes {
         b.push_str("SHAPE ${s.id} ${s.tool} ${if s.visible { "1" } else { "0" }} ${if s.closed { "1" } else { "0" }} ${fmt_num(s.start.x)} ${fmt_num(s.start.y)} ${s.name.replace(" ", "_")}\n")
         for seg in s.segs {
@@ -51,6 +57,12 @@ pub fn decode_project(text: str) -> ProjectData fails { ProjectError } {
     if header[1] != "1" { fail ProjectError.Unsupported { message: "this project uses a newer Cutline format" } }
     let mat_w = 304.8f64
     let mat_h = 304.8f64
+    let mat_index = 0u64
+    let cut_left = 3.0f64
+    let cut_top = 3.0f64
+    let cut_right = 5.13f64
+    let cut_bottom = 3.0f64
+    let has_mat_meta = false
     let shapes: Vec<Shape> = []
     let cur = Shape { id: 1u64, name: "Shape", start: Point { x: 0.0, y: 0.0 }, segs: [] }
     let have = false
@@ -62,6 +74,14 @@ pub fn decode_project(text: str) -> ProjectData fails { ProjectError } {
         if key == "MAT" && t.len() >= 3u64 {
             mat_w = parse_num(t[1])?
             mat_h = parse_num(t[2])?
+            if t.len() >= 8u64 {
+                mat_index = parse_u64(t[3])?
+                cut_left = parse_num(t[4])?
+                cut_top = parse_num(t[5])?
+                cut_right = parse_num(t[6])?
+                cut_bottom = parse_num(t[7])?
+                has_mat_meta = true
+            }
         } else if key == "SHAPE" && t.len() >= 7u64 {
             if have && cur.segs.len() > 0u64 { shapes.push(cur) }
             cur = Shape {
@@ -89,5 +109,5 @@ pub fn decode_project(text: str) -> ProjectData fails { ProjectError } {
         }
     }
     if have && cur.segs.len() > 0u64 { shapes.push(cur) }
-    ProjectData { shapes: move shapes, mat_w, mat_h }
+    ProjectData { shapes: move shapes, mat_w, mat_h, mat_index, cut_left, cut_top, cut_right, cut_bottom, has_mat_meta }
 }

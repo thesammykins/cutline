@@ -13,10 +13,13 @@ pub extern service UsbSys {
 
 pub struct DeviceInfo {
     pub connected: bool
+    /// 0 absent, 1 ready, 2 present but the OS driver is missing, 3 present but not responding.
+    pub state: u8
     pub serial: str
     pub version: str
     pub spec: str
     pub grade: str
+    pub message: str
 }
 
 pub struct TransferResult {
@@ -37,25 +40,65 @@ priv fn ascii_from(b: std.bytes.Bytes, n: u64) -> str {
 }
 
 /// Probe the cutter and read its identification strings. Does not open a bulk session.
+///
+/// On Windows the native probe returns 2 when the USB device is present but no WinUSB
+/// interface is bound. That lets the UI explain the driver step instead of saying "not found".
 pub fn probe() -> DeviceInfo needs { UsbSys } {
     let serial = std.bytes.Bytes.zeroed(64u64)
     let version = std.bytes.Bytes.zeroed(64u64)
     let spec = std.bytes.Bytes.zeroed(64u64)
     let grade = std.bytes.Bytes.zeroed(64u64)
     let found = UsbSys.probe()
+    if found == 0 {
+        return DeviceInfo { connected: false, state: 0u8, serial: "", version: "", spec: "", grade: "", message: "No ScanNCut was found. Connect it by USB and switch it on." }
+    }
+    if found == 2 {
+        return DeviceInfo {
+            connected: false
+            state: 2u8
+            serial: ""
+            version: ""
+            spec: ""
+            grade: ""
+            message: "The ScanNCut is connected, but Windows has no driver bound to it. Run Brother's CanvasWorkspace installer once (it installs the signed WinUSB driver), or run drivers/windows/install-driver.ps1 as administrator, then press Refresh."
+        }
+    }
     if found != 1 {
-        return DeviceInfo { connected: false, serial: "", version: "", spec: "", grade: "" }
+        return DeviceInfo { connected: false, state: 3u8, serial: "", version: "", spec: "", grade: "", message: "The USB probe failed (code ${found}). Reconnect the cable and press Refresh." }
     }
     let rc = UsbSys.info(mut serial.slice_mut(0u64, 64u64), mut version.slice_mut(0u64, 64u64), mut spec.slice_mut(0u64, 64u64), mut grade.slice_mut(0u64, 64u64))
     if rc != 0 {
-        return DeviceInfo { connected: false, serial: "", version: "", spec: "", grade: "" }
+        return DeviceInfo {
+            connected: false
+            state: 3u8
+            serial: ""
+            version: ""
+            spec: ""
+            grade: ""
+            message: "The ScanNCut USB device was found, but its identity could not be read (code ${rc}). Another app may be holding it; close CanvasWorkspace if it is running, reconnect the cable, then press Refresh."
+        }
+    }
+    let serial_text = ascii_from(serial, 64u64)
+    let version_text = ascii_from(version, 64u64)
+    if serial_text.is_empty() || version_text.is_empty() {
+        return DeviceInfo {
+            connected: false
+            state: 3u8
+            serial: serial_text
+            version: version_text
+            spec: ascii_from(spec, 64u64)
+            grade: ascii_from(grade, 64u64)
+            message: "The ScanNCut was found, but it did not return its identification. Reconnect the cable and press Refresh."
+        }
     }
     DeviceInfo {
         connected: true
-        serial: ascii_from(serial, 64u64)
-        version: ascii_from(version, 64u64)
+        state: 1u8
+        serial: serial_text
+        version: version_text
         spec: ascii_from(spec, 64u64)
         grade: ascii_from(grade, 64u64)
+        message: ""
     }
 }
 
@@ -78,8 +121,9 @@ pub fn send_fcm(fcm: [u8], _name: str) -> TransferResult needs { UsbSys } {
     if fcm.len() == 0u64 {
         return TransferResult { ok: false, message: "There is no design to send.", response: "" }
     }
-    if UsbSys.probe() != 1 {
-        return TransferResult { ok: false, message: "No ScanNCut was found. Connect it by USB and switch it on.", response: "" }
+    let info = probe()
+    if !info.connected {
+        return TransferResult { ok: false, message: info.message.clone(), response: "" }
     }
     let orc = UsbSys.open()
     if orc != 0 {

@@ -61,6 +61,11 @@ priv struct State {
     mat_index: u64 = 0u64
     mat_w: f64 = 304.8
     mat_h: f64 = 304.8
+    cut_left: f64 = 3.0
+    cut_top: f64 = 3.0
+    cut_right: f64 = 5.13
+    cut_bottom: f64 = 3.0
+    mat_id: u32 = 0u32
     view_scale: f32 = 2.2
     view_ox: f32 = 40.0
     view_oy: f32 = 40.0
@@ -75,6 +80,8 @@ priv struct State {
     dirty: bool = false
     project_path: str = ""
     connected: bool = false
+    usb_state: u8 = 0u8
+    usb_message: str = ""
     serial: str = ""
     version: str = ""
     status: str = "Ready"
@@ -126,6 +133,9 @@ priv fn px_to_mm(s: State, x: f32, y: f32) -> Point {
 
 priv fn mm_to_px_x(s: State, x_mm: f64) -> f32 { s.view_ox + (x_mm * s.view_scale.to_f64()).to_f32() }
 priv fn mm_to_px_y(s: State, y_mm: f64) -> f32 { s.view_oy + (y_mm * s.view_scale.to_f64()).to_f32() }
+priv fn State.cut_width(s: State) -> f64 { s.mat_w - s.cut_left - s.cut_right }
+priv fn State.cut_height(s: State) -> f64 { s.mat_h - s.cut_top - s.cut_bottom }
+priv fn State.cut_center(s: State) -> Point { Point { x: s.cut_left + s.cut_width() * 0.5, y: s.cut_top + s.cut_height() * 0.5 } }
 
 priv fn fit_view(mut s: State) {
     let sx = (STAGE_W - 72.0) / s.mat_w.to_f32()
@@ -217,7 +227,7 @@ priv fn transform_selected(mut s: State, kind: u8, amount: f64) {
             else if kind == 2u8 { flip_shape(sh, true, c) }
             else if kind == 3u8 { flip_shape(sh, false, c) }
             else {
-                let target = Point { x: s.mat_w * 0.5, y: s.mat_h * 0.5 }
+                let target = s.cut_center()
                 translate_shape(sh, target.x - c.x, target.y - c.y)
             }
         replace_shape(mut s, updated)
@@ -227,13 +237,17 @@ priv fn transform_selected(mut s: State, kind: u8, amount: f64) {
 
 priv fn set_device(mut s: State) needs { UsbSys } {
     let info = probe()
+    s.usb_state = info.state
+    s.usb_message = info.message.clone()
     s.connected = info.connected
     s.serial = info.serial
     s.version = info.version
+    s.device_message = ""
+    s.device_ok = false
     if info.connected {
         s.status = "ScanNCut connected over USB"
     } else {
-        s.status = "No ScanNCut found on USB"
+        s.status = info.message.clone()
     }
 }
 
@@ -320,6 +334,37 @@ priv fn open_project_at(mut s: State, path: str) needs { std.sys.Fs } {
     s.next_id = max_id
     s.mat_w = data.mat_w
     s.mat_h = data.mat_h
+    if data.has_mat_meta {
+        s.mat_index = data.mat_index
+        s.cut_left = data.cut_left
+        s.cut_top = data.cut_top
+        s.cut_right = data.cut_right
+        s.cut_bottom = data.cut_bottom
+    } else {
+        // v0.1 projects stored only the artboard size; recover the matching preset margins.
+        let matched = false
+        let mats = mat_presets()
+        for i in 0..mats.len() {
+            if std.f64.abs(mats[i].width - data.mat_w) < 0.6 && std.f64.abs(mats[i].height - data.mat_h) < 0.6 {
+                s.mat_index = i
+                s.cut_left = mats[i].cut_left
+                s.cut_top = mats[i].cut_top
+                s.cut_right = mats[i].cut_right
+                s.cut_bottom = mats[i].cut_bottom
+                matched = true
+                break
+            }
+        }
+        if !matched {
+            s.mat_index = 0u64
+            s.cut_left = 3.0
+            s.cut_top = 3.0
+            s.cut_right = 3.0
+            s.cut_bottom = 3.0
+        }
+    }
+    let current_mats = mat_presets()
+    s.mat_id = if s.mat_index < current_mats.len() { current_mats[s.mat_index].mat_id } else { 0u32 }
     s.project_path = path.clone()
     s.dirty = false
     fit_view(mut s)
@@ -342,7 +387,7 @@ priv fn save_project(mut s: State, save_as: bool) needs { std.sys.Fs, DialogSys 
         else { "${picked}.cutline" }
     }
     if path.is_empty() { return }
-    let text = encode_project(s.shapes, s.mat_w, s.mat_h)
+    let text = encode_project(s.shapes, s.mat_w, s.mat_h, s.mat_index, s.cut_left, s.cut_top, s.cut_right, s.cut_bottom)
     let bytes = std.bytes.of_str(text)
     std.sys.Fs.write(path, bytes) catch { _ => { s.status = "Could not write the project file"; return } }
     s.project_path = path.clone()
@@ -355,7 +400,7 @@ priv fn export_fcm(mut s: State) needs { std.sys.Fs, DialogSys } {
     let raw = save_dialog("Export FCM for ScanNCut", "design.fcm", ["fcm"]) ?? ""
     if raw.is_empty() { return }
     let path = if raw.ends_with(".fcm") { raw.clone() } else { "${raw}.fcm" }
-    let doc = from_shapes(s.shapes, "Cutline design", s.mat_w, s.mat_h)
+    let doc = from_shapes(s.shapes, "Cutline design", s.cut_width(), s.cut_height(), s.mat_id)
     let bytes = encode(doc)
     std.sys.Fs.write(path, bytes) catch { _ => { s.status = "Could not write the FCM file"; return } }
     s.status = "Exported FCM to $path"
@@ -363,7 +408,7 @@ priv fn export_fcm(mut s: State) needs { std.sys.Fs, DialogSys } {
 
 priv fn send_to_cutter(mut s: State) needs { UsbSys } {
     if s.shapes.len() == 0u64 { s.status = "Add or import a design first"; return }
-    let doc = from_shapes(s.shapes, "Cutline design", s.mat_w, s.mat_h)
+    let doc = from_shapes(s.shapes, "Cutline design", s.cut_width(), s.cut_height(), s.mat_id)
     let bytes = encode(doc)
     let result = send_fcm(bytes, "Cutline design")
     s.device_ok = result.ok
@@ -538,8 +583,13 @@ priv fn apply_msg(mut s: State, move msg: Msg) needs { std.sys.Fs, DialogSys, Us
                 s.mat_index = i
                 s.mat_w = mats[i].width
                 s.mat_h = mats[i].height
+                s.cut_left = mats[i].cut_left
+                s.cut_top = mats[i].cut_top
+                s.cut_right = mats[i].cut_right
+                s.cut_bottom = mats[i].cut_bottom
+                s.mat_id = mats[i].mat_id
                 fit_view(mut s)
-                s.status = "Mat: ${mats[i].name}"
+                s.status = "Mat: ${mats[i].name} · cut area ${s.cut_width()} × ${s.cut_height()} mm"
             }
         }
         .ZoomBy(f) => {
@@ -619,30 +669,43 @@ priv fn paint_shape(mut c: ui.canvas.Ctx, s: State, sh: Shape, selected: bool) {
 
 priv fn paint_stage(s: State, mut c: ui.canvas.Ctx) {
     let grid = ui.Color.srgb(255u8, 255u8, 255u8, 0.055)
-    let border = ui.Color.srgb(255u8, 255u8, 255u8, 0.22)
+    let mat_border = ui.Color.srgb(255u8, 255u8, 255u8, 0.20)
+    let cut_border = ui.Color.srgb(140u8, 205u8, 255u8, 0.42)
     let mat_fill = ui.Color.srgb(24u8, 28u8, 35u8, 1.0)
-    // Mat background (two triangles).
     let x0 = mm_to_px_x(s, 0.0); let y0 = mm_to_px_y(s, 0.0)
     let x1 = mm_to_px_x(s, s.mat_w); let y1 = mm_to_px_y(s, s.mat_h)
+    // Full mat background.
     c.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), mat_fill, 0u32)
     c.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), mat_fill, 0u32)
+    // Cuttable area (inside CanvasWorkspace's margins).
+    let cx0 = mm_to_px_x(s, s.cut_left); let cy0 = mm_to_px_y(s, s.cut_top)
+    let cx1 = mm_to_px_x(s, s.mat_w - s.cut_right); let cy1 = mm_to_px_y(s, s.mat_h - s.cut_bottom)
     let gst = ui.canvas.StrokeStyle { width: 1.0, ink: grid, ..ui.canvas.StrokeStyle.plain(grid) }
     let step = 20.0f64
+    let cut_w = s.cut_width()
+    let cut_h = s.cut_height()
     let gx = step
-    while gx < s.mat_w {
-        c.line(ui.canvas.Pt.new(mm_to_px_x(s, gx), y0), ui.canvas.Pt.new(mm_to_px_x(s, gx), y1), gst)
+    while gx < cut_w {
+        let px = mm_to_px_x(s, s.cut_left + gx)
+        c.line(ui.canvas.Pt.new(px, cy0), ui.canvas.Pt.new(px, cy1), gst)
         gx += step
     }
     let gy = step
-    while gy < s.mat_h {
-        c.line(ui.canvas.Pt.new(x0, mm_to_px_y(s, gy)), ui.canvas.Pt.new(x1, mm_to_px_y(s, gy)), gst)
+    while gy < cut_h {
+        let py = mm_to_px_y(s, s.cut_top + gy)
+        c.line(ui.canvas.Pt.new(cx0, py), ui.canvas.Pt.new(cx1, py), gst)
         gy += step
     }
-    let bst = ui.canvas.StrokeStyle { width: 1.5, ink: border, ..ui.canvas.StrokeStyle.plain(border) }
-    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), bst)
-    c.line(ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), bst)
-    c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), bst)
-    c.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), bst)
+    let mst = ui.canvas.StrokeStyle { width: 1.0, ink: mat_border, ..ui.canvas.StrokeStyle.plain(mat_border) }
+    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), mst)
+    c.line(ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), mst)
+    c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), mst)
+    c.line(ui.canvas.Pt.new(x0, y1), ui.canvas.Pt.new(x0, y0), mst)
+    let cst = ui.canvas.StrokeStyle { width: 1.5, ink: cut_border, ..ui.canvas.StrokeStyle.plain(cut_border) }
+    c.line(ui.canvas.Pt.new(cx0, cy0), ui.canvas.Pt.new(cx1, cy0), cst)
+    c.line(ui.canvas.Pt.new(cx1, cy0), ui.canvas.Pt.new(cx1, cy1), cst)
+    c.line(ui.canvas.Pt.new(cx1, cy1), ui.canvas.Pt.new(cx0, cy1), cst)
+    c.line(ui.canvas.Pt.new(cx0, cy1), ui.canvas.Pt.new(cx0, cy0), cst)
     for sh in s.shapes {
         if !sh.visible { continue }
         let is_sel = s.selected is .Some(id) && id == sh.id
@@ -690,10 +753,10 @@ priv fn draw_top(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
         ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { size: .Sm, radius: 8.0 }, .Dark, .SaveProject)
         ui.kit.button(mut v, "fcm", "Export FCM", ui.kit.ButtonStyle { size: .Sm, radius: 8.0 }, .Dark, .ExportFcm)
         v.space()
-        let dot_col = if s.connected { ui.Color.srgb(82u8, 214u8, 140u8, 1.0) } else { ui.Color.srgb(130u8, 138u8, 150u8, 1.0) }
+        let dot_col = if s.connected { ui.Color.srgb(82u8, 214u8, 140u8, 1.0) } else if s.usb_state == 2u8 || s.usb_state == 3u8 { ui.Color.srgb(255u8, 184u8, 92u8, 1.0) } else { ui.Color.srgb(130u8, 138u8, 150u8, 1.0) }
         let dot = v.style(ui.Style { radius: 4.0, bg: .Some(dot_col) })
         v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
-        let dev = if s.connected { "SDX1200 · USB · v${s.version}" } else { "No cutter" }
+        let dev = if s.connected { "SDX1200 · USB · v${s.version}" } else if s.usb_state == 2u8 { "SDX1200 · driver needed" } else if s.usb_state == 3u8 { "SDX1200 · check USB" } else { "No cutter" }
         v.text("dev", dev, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(if s.connected { t.text } else { t.muted }) }))
         ui.kit.button(mut v, "refresh", "Refresh", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 8.0 }, .Dark, .RefreshDevice)
         ui.kit.button(mut v, "send", "Send to cutter", ui.kit.ButtonStyle { kind: .Primary, size: .Sm, radius: 8.0 }, .Dark, .SendToCutter)
@@ -718,17 +781,20 @@ priv fn draw_right(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
     let meta = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(t.muted) })
     v.col("right", ui.Box { w: .Fixed(296.0), h: .Fill, style: panel, gap: 8.0 }) { mut v =>
         v.text("h-mat", "MAT", head)
-        v.col("mat_card", ui.Box { w: .Fill, style: card, gap: 2.0 }) { mut v =>
+        v.col("mat_card", ui.Box { w: .Fill, style: card, gap: 4.0 }) { mut v =>
             let mats = mat_presets()
-            for i in 0..mats.len() {
-                let active = i == s.mat_index
-                let col = if active { ui.Color.srgb(255u8, 112u8, 106u8, 1.0) } else { t.text }
-                let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 4.0), radius: 6.0, bg: .Some(if active { ui.Color.srgb(255u8, 88u8, 94u8, 0.16) } else { ui.Color.clear() }), hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06)), color: .Some(col) })
-                v.col_ix(i, ui.Box { w: .Fill, style: st }) { mut v =>
-                    v.text("m", mats[i].name, ui.StyleId.none())
-                    v.on_click(.Mat(i))
+            v.scroll("mat_scroll", ui.Box { w: .Fill, h: .Fixed(187.0), gap: 2.0 }) { mut v =>
+                for i in 0..mats.len() {
+                    let active = i == s.mat_index
+                    let col = if active { ui.Color.srgb(255u8, 112u8, 106u8, 1.0) } else { t.text }
+                    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 5.0), radius: 6.0, bg: .Some(if active { ui.Color.srgb(255u8, 88u8, 94u8, 0.16) } else { ui.Color.clear() }), hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06)), color: .Some(col) })
+                    v.col_ix(i, ui.Box { w: .Fill, style: st }) { mut v =>
+                        v.text("m", mats[i].name, ui.StyleId.none())
+                        v.on_click(.Mat(i))
+                    }
                 }
             }
+            v.text("cutdims", "Cut area ${s.cut_width()} × ${s.cut_height()} mm", meta)
         }
         v.text("h-sel", "SELECTION", head)
         v.col("sel_card", ui.Box { w: .Fill, style: card, gap: 6.0 }) { mut v =>
@@ -764,8 +830,18 @@ priv fn draw_right(s: State, mut v: ui.View<Msg>, t: ui.Theme) {
             if s.connected {
                 v.text("devname", "Brother ScanNCut SDX1200", body)
                 v.text("devmeta", "USB · firmware ${s.version} · connected", meta)
+            } else if s.usb_state == 2u8 {
+                v.text("devname", "ScanNCut found — driver needed", body)
+                v.text("devmeta", "Install the WinUSB driver, then press Refresh", meta)
+            } else if s.usb_state == 3u8 {
+                v.text("devname", "ScanNCut found — not responding", body)
+                v.text("devmeta", "Close CanvasWorkspace, reconnect USB, then Refresh", meta)
             } else {
                 v.text("devnone", "No cutter detected", body)
+            }
+            if !s.usb_message.is_empty() {
+                let mc = if s.connected { ui.Color.srgb(120u8, 220u8, 160u8, 1.0) } else { ui.Color.srgb(255u8, 184u8, 92u8, 1.0) }
+                v.text("usbmsg", s.usb_message, v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(mc) }))
             }
             if !s.device_message.is_empty() {
                 let mc = if s.device_ok { ui.Color.srgb(120u8, 220u8, 160u8, 1.0) } else { ui.Color.srgb(255u8, 170u8, 110u8, 1.0) }
