@@ -185,17 +185,6 @@ priv struct RawPath {
     pub pts: Vec<Point>
 }
 
-priv fn add_out_edge(mut edges_from: Vec<u32>, mut edges_to: Vec<u32>, mut out1: Vec<i32>, mut out2: Vec<i32>, from: u32, to: u32) {
-    let idx = edges_from.len().to_i32()
-    edges_from.push(from)
-    edges_to.push(to)
-    if out1[from.to_u64()] < 0i32 {
-        out1[from.to_u64()] = idx
-    } else if out2[from.to_u64()] < 0i32 {
-        out2[from.to_u64()] = idx
-    }
-}
-
 priv fn resample_closed(pts: [Point], step: f64) -> Vec<Point> {
     let out: Vec<Point> = []
     let n = pts.len()
@@ -226,25 +215,98 @@ priv fn polygon_area(pts: [Point]) -> f64 {
     std.f64.abs(sum * 0.5)
 }
 
-/// Trace an 8-bit PNG into closed cut paths fitted into `fit_w` × `fit_h` millimetres.
-/// The returned shapes start at the origin and are normally positioned by the importer.
+priv fn clamp_t(t: f64) -> f64 {
+    if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+}
+
+/// Otsu threshold over a scalar 0..255 field, returned as t + 0.5 so integer samples
+/// never sit exactly on the contour. Ties (e.g. a pure two-value mask) pick the midpoint.
+priv fn otsu_threshold(vals: [u8]) -> f64 {
+    let hist = [0u64; 256]
+    let mut_hist = hist
+    for v in vals { mut_hist[v.to_u64()] = mut_hist[v.to_u64()] + 1u64 }
+    let total = vals.len()
+    if total == 0u64 { return 127.5f64 }
+    let sum_all = 0u64
+    let mut_sum_all = sum_all
+    for i in 0..256u64 { mut_sum_all += i * mut_hist[i] }
+    let sum_b = 0u64
+    let mut_sum_b = sum_b
+    let w_b = 0u64
+    let mut_w_b = w_b
+    let max_var = -1.0f64
+    let mut_max_var = max_var
+    let best_lo = 0u64
+    let best_hi = 0u64
+    let mut_lo = best_lo
+    let mut_hi = best_hi
+    for t in 0..255u64 {
+        mut_w_b += mut_hist[t]
+        if mut_w_b == 0u64 { continue }
+        mut_sum_b += t * mut_hist[t]
+        let w_f = total - mut_w_b
+        if w_f == 0u64 { continue }
+        let m_b = mut_sum_b.to_f64() / mut_w_b.to_f64()
+        let m_f = (mut_sum_all - mut_sum_b).to_f64() / w_f.to_f64()
+        let d = m_b - m_f
+        let var = mut_w_b.to_f64() * w_f.to_f64() * d * d
+        if var > mut_max_var + 1e-9 {
+            mut_max_var = var
+            mut_lo = t
+            mut_hi = t
+        } else if std.f64.abs(var - mut_max_var) <= 1e-9 {
+            mut_hi = t
+        }
+    }
+    (mut_lo + mut_hi).to_f64() * 0.5 + 0.5
+}
+
+priv fn edge_point(edge: u64, field: [u8], threshold: f64, wv: u64, hcount: u64) -> Point {
+    if edge < hcount {
+        let x = edge % (wv - 1u64)
+        let y = edge / (wv - 1u64)
+        let a = field[y * wv + x].to_f64()
+        let b = field[y * wv + x + 1u64].to_f64()
+        let d = b - a
+        let t = if std.f64.abs(d) > 1e-9 { clamp_t((threshold - a) / d) } else { 0.5f64 }
+        Point { x: x.to_f64() + t, y: y.to_f64() }
+    } else {
+        let k = edge - hcount
+        let x = k % wv
+        let y = k / wv
+        let a = field[y * wv + x].to_f64()
+        let b = field[(y + 1u64) * wv + x].to_f64()
+        let d = b - a
+        let t = if std.f64.abs(d) > 1e-9 { clamp_t((threshold - a) / d) } else { 0.5f64 }
+        Point { x: x.to_f64(), y: y.to_f64() + t }
+    }
+}
+
+priv fn add_segment(mut e1: Vec<i32>, mut e2: Vec<i32>, mut seg_a: Vec<u32>, mut seg_b: Vec<u32>, a: u64, b: u64) {
+    let id = seg_a.len().to_i32()
+    seg_a.push(a.to_u32())
+    seg_b.push(b.to_u32())
+    if e1[a] < 0i32 { e1[a] = id } else { e2[a] = id }
+    if e1[b] < 0i32 { e1[b] = id } else { e2[b] = id }
+}
+
+/// Trace an 8-bit or 16-bit non-interlaced PNG into smooth closed cut paths fitted into
+/// `fit_w` x `fit_h` millimetres. Uses Otsu thresholding over a luminance/alpha field and
+/// marching-squares subpixel contours, then simplified corner-preserving cubic outlines.
 pub fn trace_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64) -> Vec<Shape> fails { RasterError } {
     let img = decode_png(data)?
     let w = img.width
     let h = img.height
-    // Reduce very large images to at most 360 px on the long side while averaging ink coverage.
-    let max_dim = 360.0f64
+    let max_dim = 600.0f64
     let long_side = std.f64.max(w.to_f64(), h.to_f64())
     let reduce = if long_side > max_dim { long_side / max_dim } else { 1.0 }
     let gw = std.num.max<u64>(1u64, std.f64.round(w.to_f64() / reduce).to_u64())
     let gh = std.num.max<u64>(1u64, std.f64.round(h.to_f64() / reduce).to_u64())
     let src_w = w.to_f64() / gw.to_f64()
     let src_h = h.to_f64() / gh.to_f64()
-    let pw = gw + 2u64
-    let ph = gh + 2u64
-    let grid = std.bytes.Bytes.zeroed(pw * ph)
-    let ink_total = 0u64
-    let mut_ink_total = ink_total
+    let field = std.bytes.Bytes.zeroed(gw * gh)
+    let max_field = 0u64
+    let mut_max_field = max_field
     for gy in 0..gh {
         let sy0 = (gy.to_f64() * src_h).to_u64()
         let mut_sy1 = ((gy + 1u64).to_f64() * src_h).to_u64()
@@ -269,78 +331,136 @@ pub fn trace_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64) -> Vec<Shape>
                     count += 1u64
                 }
             }
-            if count > 0u64 && sum * 2u64 >= count * 255u64 {
-                grid.set((gy + 1u64) * pw + (gx + 1u64), 1u8)
-                mut_ink_total += 1u64
-            }
+            let val = if count > 0u64 { (sum / count).to_u8() } else { 0u8 }
+            field.set(gy * gw + gx, val)
+            if val.to_u64() > mut_max_field { mut_max_field = val.to_u64() }
         }
     }
-    if mut_ink_total == 0u64 { return [] }
+    if mut_max_field == 0u64 { return [] }
+    let threshold = otsu_threshold(field.view_of())
 
-    let vw = pw + 1u64
-    let vh = ph + 1u64
-    let vcount = vw * vh
-    let out1: Vec<i32> = []
-    let out2: Vec<i32> = []
-    let mut_out1 = out1
-    let mut_out2 = out2
-    for _ in 0..vcount { mut_out1.push(-1i32); mut_out2.push(-1i32) }
-    let edges_from: Vec<u32> = []
-    let edges_to: Vec<u32> = []
-    let mut_edges_from = edges_from
-    let mut_edges_to = edges_to
-    for y in 0..ph {
-        for x in 0..pw {
-            if grid.byte(y * pw + x) == 0u8 { continue }
-            if y == 0u64 || grid.byte((y - 1u64) * pw + x) == 0u8 {
-                add_out_edge(mut mut_edges_from, mut mut_edges_to, mut mut_out1, mut mut_out2, (y * vw + x).to_u32(), (y * vw + x + 1u64).to_u32())
-            }
-            if x + 1u64 >= pw || grid.byte(y * pw + x + 1u64) == 0u8 {
-                add_out_edge(mut mut_edges_from, mut mut_edges_to, mut mut_out1, mut mut_out2, (y * vw + x + 1u64).to_u32(), ((y + 1u64) * vw + x + 1u64).to_u32())
-            }
-            if y + 1u64 >= ph || grid.byte((y + 1u64) * pw + x) == 0u8 {
-                add_out_edge(mut mut_edges_from, mut mut_edges_to, mut mut_out1, mut mut_out2, ((y + 1u64) * vw + x + 1u64).to_u32(), ((y + 1u64) * vw + x).to_u32())
-            }
-            if x == 0u64 || grid.byte(y * pw + x - 1u64) == 0u8 {
-                add_out_edge(mut mut_edges_from, mut mut_edges_to, mut mut_out1, mut mut_out2, ((y + 1u64) * vw + x).to_u32(), (y * vw + x).to_u32())
-            }
+    let wv = gw + 2u64
+    let hv = gh + 2u64
+    let padded = std.bytes.Bytes.zeroed(wv * hv)
+    for y in 0..gh {
+        for x in 0..gw {
+            padded.set((y + 1u64) * wv + (x + 1u64), field.byte(y * gw + x))
         }
     }
-    let used = std.bytes.Bytes.zeroed(mut_edges_from.len())
+    let hcount = (wv - 1u64) * hv
+    let vcount = wv * (hv - 1u64)
+    let total_edges = hcount + vcount
+    let e1: Vec<i32> = []
+    let e2: Vec<i32> = []
+    let mut_e1 = e1
+    let mut_e2 = e2
+    for _ in 0..total_edges { mut_e1.push(-1i32); mut_e2.push(-1i32) }
+    let seg_a: Vec<u32> = []
+    let seg_b: Vec<u32> = []
+    let mut_seg_a = seg_a
+    let mut_seg_b = seg_b
+    for y in 0..hv - 1u64 {
+        for x in 0..wv - 1u64 {
+            let v00 = padded.byte(y * wv + x).to_f64()
+            let v10 = padded.byte(y * wv + x + 1u64).to_f64()
+            let v11 = padded.byte((y + 1u64) * wv + x + 1u64).to_f64()
+            let v01 = padded.byte((y + 1u64) * wv + x).to_f64()
+            let b00 = v00 >= threshold
+            let b10 = v10 >= threshold
+            let b11 = v11 >= threshold
+            let b01 = v01 >= threshold
+            let mut_case = 0u32
+            if b00 { mut_case |= 1u32 }
+            if b10 { mut_case |= 2u32 }
+            if b11 { mut_case |= 4u32 }
+            if b01 { mut_case |= 8u32 }
+            if mut_case == 0u32 || mut_case == 15u32 { continue }
+            let top = y * (wv - 1u64) + x
+            let right = hcount + y * wv + x + 1u64
+            let bottom = (y + 1u64) * (wv - 1u64) + x
+            let left = hcount + y * wv + x
+            let center_in = (v00 + v10 + v11 + v01) * 0.25 >= threshold
+            if mut_case == 1u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, left, top) }
+            else if mut_case == 2u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, top, right) }
+            else if mut_case == 3u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, left, right) }
+            else if mut_case == 4u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, right, bottom) }
+            else if mut_case == 5u32 {
+                if center_in {
+                    add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, top, right)
+                    add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, left, bottom)
+                } else {
+                    add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, left, top)
+                    add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, right, bottom)
+                }
+            }
+            else if mut_case == 6u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, top, bottom) }
+            else if mut_case == 7u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, left, bottom) }
+            else if mut_case == 8u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, left, bottom) }
+            else if mut_case == 9u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, top, bottom) }
+            else if mut_case == 10u32 {
+                if center_in {
+                    add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, left, top)
+                    add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, right, bottom)
+                } else {
+                    add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, top, right)
+                    add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, left, bottom)
+                }
+            }
+            else if mut_case == 11u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, right, bottom) }
+            else if mut_case == 12u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, left, right) }
+            else if mut_case == 13u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, top, right) }
+            else if mut_case == 14u32 { add_segment(mut mut_e1, mut mut_e2, mut mut_seg_a, mut mut_seg_b, left, top) }
+        }
+    }
+    if mut_seg_a.len() == 0u64 { return [] }
+    let used = std.bytes.Bytes.zeroed(mut_seg_a.len())
     let paths: Vec<RawPath> = []
-    for e0 in 0..mut_edges_from.len() {
-        if used.byte(e0) != 0u8 { continue }
-        let start_v = mut_edges_from[e0]
+    for s0 in 0..mut_seg_a.len() {
+        if used.byte(s0) != 0u8 { continue }
+        let start_edge = mut_seg_a[s0].to_u64()
         let pts: Vec<Point> = []
-        let mut_e = e0
+        pts.push(edge_point(start_edge, padded.view_of(), threshold, wv, hcount))
+        let entry = start_edge
+        let cur = s0
+        let mut_cur = cur
+        let mut_entry = entry
         let closed = false
         let mut_closed = closed
         let guard = 0u64
         let mut_guard = guard
-        while mut_guard <= mut_edges_from.len() && used.byte(mut_e) == 0u8 {
-            used.set(mut_e, 1u8)
+        while mut_guard <= mut_seg_a.len() {
+            if used.byte(mut_cur) != 0u8 { break }
+            used.set(mut_cur, 1u8)
             mut_guard += 1u64
-            let fv = mut_edges_from[mut_e].to_u64()
-            pts.push(Point { x: (fv % vw).to_f64(), y: (fv / vw).to_f64() })
-            let tv = mut_edges_to[mut_e]
-            if tv == start_v {
+            let a = mut_seg_a[mut_cur].to_u64()
+            let b = mut_seg_b[mut_cur].to_u64()
+            let exit = if a == mut_entry { b } else { a }
+            if exit == start_edge {
                 mut_closed = true
                 break
             }
-            let o1 = mut_out1[tv.to_u64()]
-            let o2 = mut_out2[tv.to_u64()]
-            if o1 >= 0i32 && used.byte(o1.to_u64()) == 0u8 {
-                mut_e = o1.to_u64()
-            } else if o2 >= 0i32 && used.byte(o2.to_u64()) == 0u8 {
-                mut_e = o2.to_u64()
-            } else {
-                break
+            pts.push(edge_point(exit, padded.view_of(), threshold, wv, hcount))
+            let n1 = mut_e1[exit]
+            let n2 = mut_e2[exit]
+            let next = -1i32
+            let mut_next = next
+            if n1 >= 0i32 && n1.to_u64() != mut_cur && used.byte(n1.to_u64()) == 0u8 {
+                mut_next = n1
+            } else if n2 >= 0i32 && n2.to_u64() != mut_cur && used.byte(n2.to_u64()) == 0u8 {
+                mut_next = n2
             }
+            if mut_next < 0i32 { break }
+            mut_entry = exit
+            mut_cur = mut_next.to_u64()
         }
         if !mut_closed || pts.len() < 4u64 { continue }
-        let simplified = simplify_rdp(pts, 0.9f64)
-        if simplified.len() >= 3u64 && polygon_area(simplified) >= 1.5f64 {
-            paths.push(RawPath { pts: resample_closed(simplified, 2.5f64) })
+        let work: Vec<Point> = []
+        for p in pts { work.push(p) }
+        work.push(pts[0])
+        let simp = simplify_rdp(work, 0.35f64)
+        if simp.len() > 1u64 { let _ = simp.pop() ?? Point { x: 0.0, y: 0.0 } }
+        if simp.len() >= 3u64 && polygon_area(simp) >= 0.5f64 {
+            paths.push(RawPath { pts: resample_closed(simp, 1.8f64) })
         }
     }
     if paths.len() == 0u64 { return [] }
@@ -363,8 +483,8 @@ pub fn trace_png(data: [u8], fit_w: f64, fit_h: f64, next_id: u64) -> Vec<Shape>
             if y > mut_max_y { mut_max_y = y }
         }
     }
-    let span_x = std.f64.max(1.0, mut_max_x - mut_min_x)
-    let span_y = std.f64.max(1.0, mut_max_y - mut_min_y)
+    let span_x = std.f64.max(0.01, mut_max_x - mut_min_x)
+    let span_y = std.f64.max(0.01, mut_max_y - mut_min_y)
     let mm_scale = std.f64.min(fit_w / span_x, fit_h / span_y)
     let shapes: Vec<Shape> = []
     let id = next_id

@@ -67,7 +67,7 @@ Reconnect USB and press **Refresh** after the driver is installed. An unsigned c
 - Pick a mat or artboard at the top of the right panel. The outer border is the full mat; the blue outline is the cuttable area after CanvasWorkspace's margins. Exact sizes and margins are in [docs/MATS.md](docs/MATS.md).
 - New shapes default to **Cut**. Select one or more shapes and use the Selection card to mark them Cut, Draw or Score; the canvas colour follows the tool.
 - `Import` accepts `.svg`, `.dxf`, `.png`, `.fcm`, `.vcm` and `.cutline`. Imported designs are kept in place when they fit inside the cut area; ones that are outside or too large are uniformly scaled and centred inside it.
-- PNG imports trace dark ink on opaque images, or opaque pixels on transparent images, into closed cut outlines. 8-bit and 16-bit non-interlaced PNGs are supported; the traced artwork is fitted to the cut area.
+- PNG imports use Otsu thresholding over luminance (opaque images) or alpha (transparent images), subpixel marching-squares contours, and corner-preserving cubic smoothing. 8-bit and 16-bit non-interlaced PNGs are supported; the traced artwork is fitted to the cut area.
 - `Export FCM` writes the file to save to a USB stick (machine: **Retrieve Data → USB**) or to the machine's memory.
 - `Send to cutter` exports an FCM in memory and tries the USB cable transfer. The cutter only receives the design; it never starts cutting from the computer.
 
