@@ -11,3 +11,4 @@ int cutline_usb_open(void) { return -1; }
 void cutline_usb_close(void) { }
 int cutline_usb_write(const unsigned char *data, size_t len) { (void)data; (void)len; return -1; }
 int cutline_usb_read(unsigned char *buf, size_t cap, int timeout_ms, size_t *out_len) { (void)buf; (void)cap; (void)timeout_ms; if (out_len) *out_len = 0; return -1; }
+int cutline_usb_last_error(void) { return 0; }

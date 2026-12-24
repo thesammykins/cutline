@@ -9,6 +9,7 @@ pub extern service UsbSys {
     fn close() = "cutline_usb_close"
     fn write(data: [u8]) -> i32 = "cutline_usb_write"
     fn read(mut buf: [u8], timeout_ms: i32, mut out_len: u64) -> i32 = "cutline_usb_read"
+    fn last_error() -> i32 = "cutline_usb_last_error"
 }
 
 pub struct DeviceInfo {
@@ -75,7 +76,7 @@ pub fn probe() -> DeviceInfo needs { UsbSys } {
             version: ""
             spec: ""
             grade: ""
-            message: "The ScanNCut USB device was found, but its identity could not be read (code ${rc}). Another app may be holding it; close CanvasWorkspace if it is running, reconnect the cable, then press Refresh."
+            message: "The ScanNCut USB device was found, but its identity could not be read (code ${rc}, Win32 ${UsbSys.last_error()}). Another app may be holding it; close CanvasWorkspace if it is running, reconnect the cable, then press Refresh."
         }
     }
     let serial_text = ascii_from(serial, 64u64)
@@ -127,7 +128,7 @@ pub fn send_fcm(fcm: [u8], _name: str) -> TransferResult needs { UsbSys } {
     }
     let orc = UsbSys.open()
     if orc != 0 {
-        return TransferResult { ok: false, message: "The cutter was found but could not be opened (code ${orc}). Close CanvasWorkspace if it is running, then try again.", response: "" }
+        return TransferResult { ok: false, message: "The cutter was found but could not be opened (code ${orc}, Win32 ${UsbSys.last_error()}). Close CanvasWorkspace if it is running, then try again.", response: "" }
     }
     defer UsbSys.close()
     let frame = build_fcm_frame(fcm)

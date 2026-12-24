@@ -105,7 +105,9 @@ static int visitor_found(const char *path, void *ctx) {
 
 // Open one device interface path and set up WinUSB. Leaves globals untouched on failure.
 static int open_path(const char *path) {
-    HANDLE handle = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    // WinUSB uses overlapped I/O internally; WinUsb_Initialize fails with ERROR_INVALID_HANDLE
+    // unless the device handle was opened with FILE_FLAG_OVERLAPPED.
+    HANDLE handle = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, NULL);
     if (handle == INVALID_HANDLE_VALUE) { remember_error(GetLastError()); return -3; }
     WINUSB_INTERFACE_HANDLE winusb = NULL;
     if (!WinUsb_Initialize(handle, &winusb)) {

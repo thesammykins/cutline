@@ -53,6 +53,11 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           blood build cutline.main -o dist\cutline.exe
+      - name: Locate Windows driver signing tools
+        shell: pwsh
+        run: |
+          Get-ChildItem 'C:\Program Files (x86)\Windows Kits' -Recurse -Include Inf2Cat.exe,signtool.exe -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.FullName }
+          Get-ChildItem 'C:\Program Files\Windows Kits' -Recurse -Include Inf2Cat.exe,signtool.exe -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.FullName }
       - name: Build and sign driver package
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\sign-driver.ps1 -VerifyInstall

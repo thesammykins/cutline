@@ -217,3 +217,5 @@ int cutline_usb_read(unsigned char *buf, size_t cap, int timeout_ms, size_t *out
     if (r == kIOUSBTransactionTimeout) return -3;
     return -2;
 }
+
+int cutline_usb_last_error(void) { return 0; }
