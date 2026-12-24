@@ -297,12 +297,16 @@ priv fn emit_subpaths(mut out: Vec<Shape>, subs: Vec<SubPath>, xf: Xf, next_id: 
 }
 
 
-priv fn arc_to_points(x1: f64, y1: f64, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool, x2: f64, y2: f64) -> Vec<Point> {
-    let out: Vec<Point> = []
+priv fn arc_rotate(px: f64, py: f64, cx: f64, cy: f64, cp: f64, sp: f64) -> Point {
+    Point { x: cx + cp * px - sp * py, y: cy + sp * px + cp * py }
+}
+
+priv fn arc_to_segments(x1: f64, y1: f64, rx_in: f64, ry_in: f64, rot_deg: f64, large: bool, sweep: bool, x2: f64, y2: f64) -> Vec<Segment> {
+    let out: Vec<Segment> = []
     let rx = std.f64.abs(rx_in)
     let ry = std.f64.abs(ry_in)
     if rx < 1e-9 || ry < 1e-9 || (std.f64.abs(x1 - x2) < 1e-9 && std.f64.abs(y1 - y2) < 1e-9) {
-        out.push(Point { x: x2, y: y2 })
+        out.push(Segment.Line { end: Point { x: x2, y: y2 } })
         return out
     }
     let phi = rot_deg * 0.017453292519943295
@@ -330,11 +334,22 @@ priv fn arc_to_points(x1: f64, y1: f64, rx_in: f64, ry_in: f64, rot_deg: f64, la
     let mut_delta = std.f64.atan2(ux * vy - uy * vx, ux * vx + uy * vy)
     if !sweep && mut_delta > 0.0 { mut_delta -= 6.283185307179586 }
     if sweep && mut_delta < 0.0 { mut_delta += 6.283185307179586 }
-    let steps = std.num.clamp<u64>((std.f64.abs(mut_delta) / 0.39269908169872414).to_u64() + 2u64, 2u64, 64u64)
-    for k in 1..=steps {
-        let t = theta1 + mut_delta * k.to_f64() / steps.to_f64()
-        let ct = std.f64.cos(t); let st = std.f64.sin(t)
-        out.push(Point { x: cx + cp * mut_rx * ct - sp * mut_ry * st, y: cy + sp * mut_rx * ct + cp * mut_ry * st })
+    let steps = std.num.clamp<u64>((std.f64.abs(mut_delta) / 1.5707963267948966).to_u64() + 1u64, 1u64, 4u64)
+    for k in 0..steps {
+        let t0 = theta1 + mut_delta * k.to_f64() / steps.to_f64()
+        let t1 = theta1 + mut_delta * (k + 1u64).to_f64() / steps.to_f64()
+        let d = t1 - t0
+        let alpha = 4.0 / 3.0 * std.f64.tan(d / 4.0)
+        let c0 = std.f64.cos(t0); let s0 = std.f64.sin(t0)
+        let c1 = std.f64.cos(t1); let s1 = std.f64.sin(t1)
+        let px0 = mut_rx * c0; let py0 = mut_ry * s0
+        let px1 = mut_rx * c1; let py1 = mut_ry * s1
+        let dx0 = -mut_rx * s0; let dy0 = mut_ry * c0
+        let dx1 = -mut_rx * s1; let dy1 = mut_ry * c1
+        let c1p = arc_rotate(px0 + alpha * dx0, py0 + alpha * dy0, cx, cy, cp, sp)
+        let c2p = arc_rotate(px1 - alpha * dx1, py1 - alpha * dy1, cx, cy, cp, sp)
+        let end = if k + 1u64 == steps { Point { x: x2, y: y2 } } else { arc_rotate(px1, py1, cx, cy, cp, sp) }
+        out.push(Segment.Cubic { c1: c1p, c2: c2p, end })
     }
     out
 }
@@ -481,8 +496,8 @@ priv fn parse_path(d: str, mut out: Vec<Shape>, xf: Xf, next_id: u64) -> u64 {
             let (y, n7, ok7) = parse_number_prefix(d, i); i = n7
             if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) { break }
             if !have { ensure_sub(mut cur, ox, oy); have = true; sx = ox; sy = oy }
-            let pts = arc_to_points(cx, cy, rx, ry, rot, f1 != 0.0, f2 != 0.0, ox + x, oy + y)
-            for p in pts { cur.segs.push(Segment.Line { end: p }); cur.cur = p }
+            let segs = arc_to_segments(cx, cy, rx, ry, rot, f1 != 0.0, f2 != 0.0, ox + x, oy + y)
+            for seg in segs { cur.segs.push(seg); cur.cur = seg.end() }
             cx = ox + x; cy = oy + y; pwc = false; pwq = false
         } else {
             let (_, ni, ok) = parse_number_prefix(d, i)

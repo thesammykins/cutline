@@ -1,7 +1,7 @@
 /// Cutline: an open, local-first studio for Brother ScanNCut cutters, written in Blood.
 Package {
     name: "cutline"
-    version: "0.3.0"
+    version: "0.3.1"
     toolchain: "0.0.21"
     entry: "cutline.main"
     deps: [

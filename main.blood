@@ -637,6 +637,12 @@ priv fn resize_selected(mut s: State, p: Point) {
     }
     if mut_sx < 0.01 { mut_sx = 0.01 } else if mut_sx > 50.0 { mut_sx = 50.0 }
     if mut_sy < 0.01 { mut_sy = 0.01 } else if mut_sy > 50.0 { mut_sy = 50.0 }
+    let corner = h == 0u8 || h == 2u8 || h == 4u8 || h == 6u8
+    if corner {
+        let factor = if std.f64.abs(mut_sx - 1.0) >= std.f64.abs(mut_sy - 1.0) { mut_sx } else { mut_sy }
+        mut_sx = factor
+        mut_sy = factor
+    }
     let origin = Point { x: mut_ax, y: mut_ay }
     for k in 0..s.drag_orig.len() {
         let orig = s.drag_orig[k].clone()
@@ -957,35 +963,155 @@ priv fn tool_color(tool: u8, selected: bool) -> ui.Color {
     ui.Color.srgb(255u8, 112u8, 106u8, 1.0)
 }
 
-priv fn paint_shape(mut c: ui.canvas.Ctx, s: State, sh: Shape, selected: bool) {
+priv fn cubic_cost_px(p0: ui.canvas.Pt, c1: ui.canvas.Pt, c2: ui.canvas.Pt, p1: ui.canvas.Pt) -> u64 {
+    let ex = p1.x - 3.0 * c2.x + 3.0 * c1.x - p0.x
+    let ey = p1.y - 3.0 * c2.y + 3.0 * c1.y - p0.y
+    let err = std.f32.sqrt(ex * ex + ey * ey)
+    if !std.f32.is_finite(err) { return 1u64 }
+    if err <= 5.0 { return 1u64 }
+    if err <= 13.5 { return 2u64 }
+    if err <= 108.0 { return 4u64 }
+    if err <= 864.0 { return 8u64 }
+    16u64
+}
+
+priv fn alloc_layer(layer: u64, used: u64, cost: u64) -> (u64, u64) {
+    if used + cost > 236u64 { (layer + 1u64, cost) } else { (layer, used + cost) }
+}
+
+priv fn paint_shape_on_layer(mut c: ui.canvas.Ctx, s: State, sh: Shape, selected: bool, target: u64, layer_in: u64, used_in: u64) -> (u64, u64) {
     let ink = tool_color(sh.tool, selected)
     let w: f32 = if selected { 3.0 } else { 2.0 }
     let st = ui.canvas.StrokeStyle { width: w, ink, caps: ui.CAP_ROUND, ..ui.canvas.StrokeStyle.plain(ink) }
-    let cur = sh.start
-    let mut_p0 = ui.canvas.Pt.new(mm_to_px_x(s, cur.x), mm_to_px_y(s, cur.y))
-    let start_px = mut_p0
+    let start_px = ui.canvas.Pt.new(mm_to_px_x(s, sh.start.x), mm_to_px_y(s, sh.start.y))
+    let mut_p0 = start_px
+    let layer = layer_in
+    let used = used_in
     for seg in sh.segs {
         let end = match seg {
             .Line { end } => end
             .Cubic { end, .. } => end
         }
         let p1 = ui.canvas.Pt.new(mm_to_px_x(s, end.x), mm_to_px_y(s, end.y))
-        match seg {
-            .Line { .. } => c.line(mut_p0, p1, st)
-            .Cubic { c1, c2, .. } => c.cubic_bezier(
+        let cost = match seg {
+            .Line { .. } => 1u64
+            .Cubic { c1, c2, .. } => cubic_cost_px(
                 mut_p0,
                 ui.canvas.Pt.new(mm_to_px_x(s, c1.x), mm_to_px_y(s, c1.y)),
                 ui.canvas.Pt.new(mm_to_px_x(s, c2.x), mm_to_px_y(s, c2.y)),
                 p1,
-                st,
             )
+        }
+        let (nl, nu) = alloc_layer(layer, used, cost)
+        layer = nl
+        used = nu
+        if layer == target {
+            match seg {
+                .Line { .. } => c.line(mut_p0, p1, st)
+                .Cubic { c1, c2, .. } => c.cubic_bezier(
+                    mut_p0,
+                    ui.canvas.Pt.new(mm_to_px_x(s, c1.x), mm_to_px_y(s, c1.y)),
+                    ui.canvas.Pt.new(mm_to_px_x(s, c2.x), mm_to_px_y(s, c2.y)),
+                    p1,
+                    st,
+                )
+            }
         }
         mut_p0 = p1
     }
     if sh.closed && sh.segs.len() > 0u64 {
         let last = sh.segs[sh.segs.len() - 1u64].end()
-        if Point.dist(last, sh.start) > 0.001 { c.line(mut_p0, start_px, st) }
+        if Point.dist(last, sh.start) > 0.001 {
+            let (nl, nu) = alloc_layer(layer, used, 1u64)
+            layer = nl
+            used = nu
+            if layer == target { c.line(mut_p0, start_px, st) }
+        }
     }
+    (layer, used)
+}
+
+priv fn paint_shapes_on_layer(s: State, mut c: ui.canvas.Ctx, target: u64) {
+    let layer = 0u64
+    let used = 0u64
+    for i in 0..s.shapes.len() {
+        let sh = s.shapes[i]
+        if !sh.visible || sh.segs.len() == 0u64 { continue }
+        let (nl, nu) = paint_shape_on_layer(mut c, s, sh, is_selected(s, sh.id), target, layer, used)
+        layer = nl
+        used = nu
+    }
+    if s.preview is .Some(prev) {
+        let (nl, nu) = paint_shape_on_layer(mut c, s, prev, true, target, layer, used)
+        layer = nl
+        used = nu
+    }
+}
+
+priv fn stage_layer_count(s: State) -> u64 {
+    let layer = 0u64
+    let used = 0u64
+    let any = false
+    for i in 0..s.shapes.len() {
+        let sh = s.shapes[i]
+        if !sh.visible || sh.segs.len() == 0u64 { continue }
+        any = true
+        let mut_p0 = ui.canvas.Pt.new(mm_to_px_x(s, sh.start.x), mm_to_px_y(s, sh.start.y))
+        for seg in sh.segs {
+            let end = match seg {
+                .Line { end } => end
+                .Cubic { end, .. } => end
+            }
+            let p1 = ui.canvas.Pt.new(mm_to_px_x(s, end.x), mm_to_px_y(s, end.y))
+            let cost = match seg {
+                .Line { .. } => 1u64
+                .Cubic { c1, c2, .. } => cubic_cost_px(
+                    mut_p0,
+                    ui.canvas.Pt.new(mm_to_px_x(s, c1.x), mm_to_px_y(s, c1.y)),
+                    ui.canvas.Pt.new(mm_to_px_x(s, c2.x), mm_to_px_y(s, c2.y)),
+                    p1,
+                )
+            }
+            let (nl, nu) = alloc_layer(layer, used, cost)
+            layer = nl
+            used = nu
+            mut_p0 = p1
+        }
+        if sh.closed && sh.segs.len() > 0u64 {
+            let last = sh.segs[sh.segs.len() - 1u64].end()
+            if Point.dist(last, sh.start) > 0.001 {
+                let (nl, nu) = alloc_layer(layer, used, 1u64)
+                layer = nl
+                used = nu
+            }
+        }
+    }
+    if s.preview is .Some(prev) {
+        if prev.segs.len() > 0u64 { any = true }
+        let mut_p0 = ui.canvas.Pt.new(mm_to_px_x(s, prev.start.x), mm_to_px_y(s, prev.start.y))
+        for seg in prev.segs {
+            let end = match seg {
+                .Line { end } => end
+                .Cubic { end, .. } => end
+            }
+            let p1 = ui.canvas.Pt.new(mm_to_px_x(s, end.x), mm_to_px_y(s, end.y))
+            let cost = match seg {
+                .Line { .. } => 1u64
+                .Cubic { c1, c2, .. } => cubic_cost_px(
+                    mut_p0,
+                    ui.canvas.Pt.new(mm_to_px_x(s, c1.x), mm_to_px_y(s, c1.y)),
+                    ui.canvas.Pt.new(mm_to_px_x(s, c2.x), mm_to_px_y(s, c2.y)),
+                    p1,
+                )
+            }
+            let (nl, nu) = alloc_layer(layer, used, cost)
+            layer = nl
+            used = nu
+            mut_p0 = p1
+        }
+    }
+    if !any { return 0u64 }
+    layer + 1u64
 }
 
 priv fn fill_rect(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {
@@ -1000,31 +1126,27 @@ priv fn fill_frame(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, thi
     fill_rect(mut c, x1 - thickness, y0 + thickness, x1, y1 - thickness, ink)
 }
 
-priv fn paint_stage(s: State, mut c: ui.canvas.Ctx) {
+priv fn paint_stage_base(s: State, mut c: ui.canvas.Ctx) {
     let grid = ui.Color.srgb(255u8, 255u8, 255u8, 0.055)
     let mat_border = ui.Color.srgb(255u8, 255u8, 255u8, 0.20)
     let cut_border = ui.Color.srgb(140u8, 205u8, 255u8, 0.42)
     let mat_fill = ui.Color.srgb(24u8, 28u8, 35u8, 1.0)
     let x0 = mm_to_px_x(s, 0.0); let y0 = mm_to_px_y(s, 0.0)
     let x1 = mm_to_px_x(s, s.mat_w); let y1 = mm_to_px_y(s, s.mat_h)
-    // Full mat background.
     c.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), mat_fill, 0u32)
     c.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), mat_fill, 0u32)
-    // Cuttable area (inside CanvasWorkspace's margins).
     let cx0 = mm_to_px_x(s, s.cut_left); let cy0 = mm_to_px_y(s, s.cut_top)
     let cx1 = mm_to_px_x(s, s.mat_w - s.cut_right); let cy1 = mm_to_px_y(s, s.mat_h - s.cut_bottom)
     let gst = ui.canvas.StrokeStyle { width: 1.0, ink: grid, ..ui.canvas.StrokeStyle.plain(grid) }
     let step = 20.0f64
-    let cut_w = s.cut_width()
-    let cut_h = s.cut_height()
     let gx = step
-    while gx < cut_w {
+    while gx < s.cut_width() {
         let px = mm_to_px_x(s, s.cut_left + gx)
         c.line(ui.canvas.Pt.new(px, cy0), ui.canvas.Pt.new(px, cy1), gst)
         gx += step
     }
     let gy = step
-    while gy < cut_h {
+    while gy < s.cut_height() {
         let py = mm_to_px_y(s, s.cut_top + gy)
         c.line(ui.canvas.Pt.new(cx0, py), ui.canvas.Pt.new(cx1, py), gst)
         gy += step
@@ -1039,14 +1161,9 @@ priv fn paint_stage(s: State, mut c: ui.canvas.Ctx) {
     c.line(ui.canvas.Pt.new(cx1, cy0), ui.canvas.Pt.new(cx1, cy1), cst)
     c.line(ui.canvas.Pt.new(cx1, cy1), ui.canvas.Pt.new(cx0, cy1), cst)
     c.line(ui.canvas.Pt.new(cx0, cy1), ui.canvas.Pt.new(cx0, cy0), cst)
-    for sh in s.shapes {
-        if !sh.visible { continue }
-        let is_sel = is_selected(s, sh.id)
-        paint_shape(mut c, s, sh, is_sel)
-    }
-    if s.preview is .Some(prev) {
-        paint_shape(mut c, s, prev, true)
-    }
+}
+
+priv fn paint_stage_overlay(s: State, mut c: ui.canvas.Ctx) {
     if s.gesture == 3u8 {
         let mx0 = mm_to_px_x(s, std.f64.min(s.start_mm.x, s.marquee_end.x))
         let my0 = mm_to_px_y(s, std.f64.min(s.start_mm.y, s.marquee_end.y))
@@ -1277,7 +1394,16 @@ priv fn draw(s: State, mut v: ui.View<Msg>) {
             let stagecol = v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 12.0, top: 12.0, bottom: 4.0 } })
             v.col("stagecol", ui.Box { w: .Fixed(1004.0), h: .Fill, style: stagecol, gap: 4.0 }) { mut v =>
                 let stage_style = v.style(ui.Style { bg: .Some(ui.Color.srgb(16u8, 19u8, 24u8, 1.0)), radius: 14.0, clip_children: true })
-                v.canvas_styled("stage", ui.Size { w: STAGE_W, h: STAGE_H }, stage_style) { mut c, _ => paint_stage(s, mut c) }
+                let stage_size = ui.Size { w: STAGE_W, h: STAGE_H }
+                v.stack("stage", ui.Box { w: .Fixed(STAGE_W), h: .Fixed(STAGE_H), style: stage_style }, |mut v| {
+                    v.canvas("stage_base", stage_size) { mut c, _ => paint_stage_base(s, mut c) }
+                    let layers = stage_layer_count(s)
+                    for li in 0..layers {
+                        let layer_key = "stage_shapes_${li}"
+                        v.canvas(layer_key, stage_size) { mut c, _ => paint_shapes_on_layer(s, mut c, li) }
+                    }
+                    v.canvas("stage_overlay", stage_size) { mut c, _ => paint_stage_overlay(s, mut c) }
+                })
                 v.on_input(|move e| -> ui.Reply<Msg> {
                     let add = e.mods.shift || e.mods.cmd
                     match e.kind {
